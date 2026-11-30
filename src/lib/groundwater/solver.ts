@@ -1,3 +1,4 @@
+import { overlapArea } from "./geometry";
 import {
   scenarioSchema,
   type Scenario,
@@ -211,12 +212,35 @@ export function simulate(
         ),
       ),
   );
+  const sources: Array<{ id: number; weight: number }> = [];
+  if (s.source.footprint) {
+    let area = 0;
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++) {
+        const weight = overlapArea(
+          s.source.footprint,
+          i * dx,
+          j * dy,
+          (i + 1) * dx,
+          (j + 1) * dy,
+        );
+        if (weight > 0) {
+          sources.push({
+            id: idx(i, j, Math.floor(source / (nx * ny))),
+            weight,
+          });
+          area += weight;
+        }
+      }
+    if (!area) throw new Error("面源未覆盖计算区域，请重新选择。");
+    for (const cell of sources) cell.weight /= area;
+  } else sources.push({ id: source, weight: 1 });
   let injected = 0,
     exited = 0,
     t = 0,
     max = 0;
   if (s.source.mode === "pulse") {
-    mass[source] = s.source.amount;
+    for (const cell of sources) mass[cell.id] = s.source.amount * cell.weight;
     injected = s.source.amount;
   }
   const frames: Snapshot[] = [];
@@ -254,7 +278,7 @@ export function simulate(
       }
       if (s.source.mode === "continuous" && t < s.source.duration) {
         const add = s.source.amount * dt;
-        delta[source] += add;
+        for (const cell of sources) delta[cell.id] += add * cell.weight;
         injected += add;
       }
       for (let a = 0; a < n; a++) {

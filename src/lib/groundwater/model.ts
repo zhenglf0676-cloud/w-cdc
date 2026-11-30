@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { polygonArea, isSimplePolygon } from "./geometry";
 const positive = z.number().finite().positive();
 export const layerSchema = z.object({
   name: z.string().trim().min(1).max(40),
@@ -29,9 +30,27 @@ export const scenarioSchema = z
       mode: z.enum(["pulse", "continuous"]),
       amount: positive.max(1e12),
       duration: positive.max(3650),
+      footprint: z
+        .array(z.tuple([z.number().finite(), z.number().finite()]))
+        .min(3)
+        .max(64)
+        .optional(),
     }),
   })
   .superRefine((s, ctx) => {
+    const p = s.source.footprint;
+    if (
+      p &&
+      (!isSimplePolygon(p) ||
+        polygonArea(p) < 0.0001 ||
+        p.some(([x, y]) => x < 0 || x > s.length || y < 0 || y > s.width))
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["source", "footprint"],
+        message: "面源须为范围内的不自交多边形，面积需大于零。",
+      });
+
     if (
       s.source.x >= s.length ||
       s.source.y >= s.width ||

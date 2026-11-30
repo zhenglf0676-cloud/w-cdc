@@ -1,4 +1,5 @@
-// Configure the existing AMap JS API 2.0 credentials in the deployment environment.
-// No credentials are copied into this new module.
-export const mapKey = process.env.NEXT_PUBLIC_AMAP_KEY || "";
-export const mapSecurityCode = process.env.NEXT_PUBLIC_AMAP_SECURITY_CODE || "";
+import { getExistingAMapConfig } from "@/components/location-picker";
+const existing = getExistingAMapConfig();
+export const mapKey = process.env.NEXT_PUBLIC_AMAP_KEY || existing.key;
+export const mapSecurityCode =
+  process.env.NEXT_PUBLIC_AMAP_SECURITY_CODE || existing.securityCode;
