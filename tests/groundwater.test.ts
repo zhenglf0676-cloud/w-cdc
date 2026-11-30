@@ -74,3 +74,77 @@ test("invalid source position and zero porosity are rejected", () => {
   s.layers[0].porosity = 0;
   assert.equal(scenarioSchema.safeParse(s).success, false);
 });
+
+test("area source distributes mass by true cell intersection, including sub-grid footprints", () => {
+  const s = copy();
+  s.days = 2;
+  s.molecular = 0;
+  s.layers = s.layers.map((l) => ({
+    ...l,
+    alphaL: 0,
+    alphaH: 0,
+    alphaV: 0,
+    headLeft: 30,
+    headRight: 30,
+  }));
+  s.source = {
+    ...s.source,
+    mode: "pulse",
+    amount: 200,
+    x: 10,
+    y: 5,
+    footprint: [
+      [5, 2],
+      [15, 2],
+      [15, 8],
+      [5, 8],
+    ],
+  };
+  const r = simulate(s),
+    f = r.frames[0];
+  const masses = r.cells
+    .map((c, i) => f.concentration[i] * c.pore)
+    .filter((m) => m > 0);
+  assert.equal(masses.length, 2);
+  masses.forEach((m) => assert.ok(Math.abs(m - 100) < 0.001));
+  assert.ok(Math.abs(f.mass - 200) < 1e-8);
+  s.source.footprint = [
+    [2, 2],
+    [2.1, 2],
+    [2.1, 2.1],
+    [2, 2.1],
+  ];
+  const tiny = simulate(s);
+  assert.ok(Math.abs(tiny.frames[0].mass - 200) < 1e-8);
+});
+test("continuous area release preserves total mass independent of polygon size", () => {
+  const s = copy();
+  s.days = 3;
+  s.source.duration = 2;
+  s.source.footprint = [
+    [20, 40],
+    [60, 40],
+    [50, 80],
+    [20, 70],
+  ];
+  const r = simulate(s);
+  for (const f of r.frames)
+    assert.ok(Math.abs(f.injected - f.mass - f.exited) < 1e-6);
+  assert.ok(Math.abs(r.frames.at(-1)!.injected - 2000) < 1e-6);
+});
+test("invalid or out-of-domain area sources are rejected", () => {
+  const s = copy();
+  s.source.footprint = [
+    [1, 1],
+    [20, 20],
+    [1, 20],
+    [20, 1],
+  ];
+  assert.equal(scenarioSchema.safeParse(s).success, false);
+  s.source.footprint = [
+    [1, 1],
+    [300, 1],
+    [1, 30],
+  ];
+  assert.equal(scenarioSchema.safeParse(s).success, false);
+});
