@@ -155,6 +155,38 @@ export default function VolumeView({
       s.source.y - s.width / 2,
     );
     scene.add(source);
+    if (s.source.footprint) {
+      const points = s.source.footprint.map(
+        ([x, y]) =>
+          new THREE.Vector3(
+            x - s.length / 2,
+            -s.source.depth * scaleZ,
+            y - s.width / 2,
+          ),
+      );
+      scene.add(
+        new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints(points),
+          new THREE.LineBasicMaterial({ color: 0xfb923c }),
+        ),
+      );
+      const shape = new THREE.Shape(
+        s.source.footprint.map(([x, y]) => new THREE.Vector2(x, y)),
+      );
+      const plane = new THREE.Mesh(
+        new THREE.ShapeGeometry(shape),
+        new THREE.MeshBasicMaterial({
+          color: 0xfb923c,
+          transparent: true,
+          opacity: 0.2,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      );
+      plane.rotation.x = Math.PI / 2;
+      plane.position.set(-s.length / 2, -s.source.depth * scaleZ, -s.width / 2);
+      scene.add(plane);
+    }
     const ids: number[] = [];
     sceneData.current = {
       renderer,
@@ -232,7 +264,7 @@ export default function VolumeView({
       renderer.domElement.removeEventListener("pointerdown", down);
       renderer.domElement.removeEventListener("pointerup", pick);
       scene.traverse((o) => {
-        if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) {
+        if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
           o.geometry.dispose();
           const mats = Array.isArray(o.material) ? o.material : [o.material];
           mats.forEach((m) => m.dispose());

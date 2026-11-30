@@ -52,6 +52,17 @@ export default function PlanView({
           );
         }
       const s = result.scenario;
+      if (s.source.footprint) {
+        ctx.beginPath();
+        s.source.footprint.forEach(([x, y], i) => {
+          if (i === 0) ctx.moveTo((x / s.length) * w, (1 - y / s.width) * h);
+          else ctx.lineTo((x / s.length) * w, (1 - y / s.width) * h);
+        });
+        ctx.closePath();
+        ctx.strokeStyle = "#fb923c";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
       ctx.fillStyle = "#fff";
       ctx.beginPath();
       ctx.arc(
@@ -64,7 +75,7 @@ export default function PlanView({
       ctx.fill();
       ctx.font = "13px sans-serif";
       ctx.fillText(
-        "污染源",
+        s.source.footprint ? "面源中心" : "释放点",
         (s.source.x / s.length) * w + 10,
         (1 - s.source.y / s.width) * h,
       );
