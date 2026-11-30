@@ -16,6 +16,7 @@ export const layerSchema = z.object({
 export const scenarioSchema = z
   .object({
     version: z.literal(1),
+    grid: z.enum(["standard", "fine"]).optional(),
     length: positive.min(20).max(5000),
     width: positive.min(20).max(5000),
     longitude: z.number().finite().min(-180).max(180),

@@ -22,8 +22,8 @@ export function simulate(
   progress: (v: number) => void = () => {},
 ): Simulation {
   const s = scenarioSchema.parse(input),
-    nx = 24,
-    ny = 16,
+    nx = s.grid === "fine" ? 48 : 24,
+    ny = s.grid === "fine" ? 32 : 16,
     nz = 9,
     dx = s.length / nx,
     dy = s.width / ny;

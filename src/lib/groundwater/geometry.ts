@@ -5,18 +5,29 @@ export interface MapDomain {
   length: number;
   width: number;
 }
-export function toLocal(p: Point, d: MapDomain): Point {
+// Local tangent scale on the WGS84 ellipsoid; map-picked coordinates remain GCJ-02.
+export function meterScale(latitude: number): Point {
+  const a = 6378137,
+    e2 = 0.00669437999014,
+    phi = (latitude * Math.PI) / 180,
+    w = 1 - e2 * Math.sin(phi) ** 2;
   return [
-    (p[0] - d.longitude) * 111320 * Math.cos((d.latitude * Math.PI) / 180) +
-      d.length / 2,
-    (p[1] - d.latitude) * 111320 + d.width / 2,
+    (((Math.PI / 180) * a) / Math.sqrt(w)) * Math.cos(phi),
+    ((Math.PI / 180) * a * (1 - e2)) / w ** 1.5,
+  ];
+}
+export function toLocal(p: Point, d: MapDomain): Point {
+  const scale = meterScale(d.latitude);
+  return [
+    (p[0] - d.longitude) * scale[0] + d.length / 2,
+    (p[1] - d.latitude) * scale[1] + d.width / 2,
   ];
 }
 export function toGeographic(p: Point, d: MapDomain): Point {
+  const scale = meterScale(d.latitude);
   return [
-    d.longitude +
-      (p[0] - d.length / 2) / (111320 * Math.cos((d.latitude * Math.PI) / 180)),
-    d.latitude + (p[1] - d.width / 2) / 111320,
+    d.longitude + (p[0] - d.length / 2) / scale[0],
+    d.latitude + (p[1] - d.width / 2) / scale[1],
   ];
 }
 export function polygonArea(p: Point[]): number {
