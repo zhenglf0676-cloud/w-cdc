@@ -148,3 +148,15 @@ test("invalid or out-of-domain area sources are rejected", () => {
   ];
   assert.equal(scenarioSchema.safeParse(s).success, false);
 });
+
+test("fine grid increases actual solver resolution while conserving source mass", () => {
+  const s = copy();
+  s.grid = "fine";
+  s.days = 2;
+  const r = simulate(s);
+  assert.equal(r.nx, 48);
+  assert.equal(r.ny, 32);
+  assert.equal(r.cells.length, 48 * 32 * 9);
+  for (const f of r.frames)
+    assert.ok(Math.abs(f.injected - f.mass - f.exited) < 1e-6);
+});

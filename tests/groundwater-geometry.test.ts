@@ -28,3 +28,9 @@ test("polygon clipping preserves triangle area in either orientation", () => {
   assert.equal(overlapArea([...p].reverse(), 0, 0, 10, 10), 100);
   assert.ok(isSimplePolygon(p));
 });
+
+test("local northward conversion uses ellipsoidal meridional scale", () => {
+  const d = { longitude: 0, latitude: 0, length: 100, width: 100 };
+  const p = toLocal([0, 0.001], d);
+  assert.ok(Math.abs(p[1] - 50 - 110.5743) < 0.01);
+});
