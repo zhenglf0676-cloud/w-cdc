@@ -13,10 +13,9 @@ import {
   type Simulation,
   type WorkerResponse,
 } from "@/lib/groundwater/model";
-const VolumeView = dynamic(() => import("./volume-view"), { ssr: false });
-const PlanView = dynamic(() => import("./plan-view"), { ssr: false });
 const MapView = dynamic(() => import("./map-view"), { ssr: false });
 import {
+  meterScale,
   toLocal,
   toGeographic,
   polygonArea,
@@ -80,8 +79,9 @@ export default function GroundwaterWorkspace() {
     [dirty, setDirty] = useState(false),
     [cut, setCut] = useState(100),
     [visible, setVisible] = useState([true, true, true]),
-    [satellite, setSatellite] = useState(false),
+    [satellite, setSatellite] = useState(true),
     [selected, setSelected] = useState<number | null>(null);
+  const [grid, setGrid] = useState<"standard" | "fine">("fine");
   const [footprint, setFootprint] = useState<Point[] | undefined>();
   const worker = useRef<Worker | null>(null);
   useEffect(() => () => worker.current?.terminate(), []);
@@ -131,16 +131,15 @@ export default function GroundwaterWorkspace() {
       )
     ) {
       const center = polygonCenter(points),
-        cos = Math.cos((center[1] * Math.PI) / 180);
+        scale = meterScale(center[1]);
       const spanX =
         (Math.max(...points.map((p) => p[0])) -
           Math.min(...points.map((p) => p[0]))) *
-        111320 *
-        cos;
+        scale[0];
       const spanY =
         (Math.max(...points.map((p) => p[1])) -
           Math.min(...points.map((p) => p[1]))) *
-        111320;
+        scale[1];
       if (Math.abs(center[1]) > 85 || spanX > 4500 || spanY > 4500) {
         setError("请选择园区尺度的释放区域（边长小于4.5 km）。");
         return;
@@ -217,6 +216,7 @@ export default function GroundwaterWorkspace() {
       };
       const scenario = {
         version: 1,
+        grid,
         ...Object.fromEntries(fields.map(([key]) => [key, num(key)])),
         layers: [0, 1, 2].map((i) => ({
           name: values[`l${i}.name`] ?? "",
@@ -343,6 +343,27 @@ export default function GroundwaterWorkspace() {
               >
                 填入示例参数
               </Button>
+            </div>
+            <div className="space-y-2 rounded-lg bg-sky-50 p-3 text-xs text-sky-900">
+              <p>地表：高德三维地形</p>
+              <p>地下：自定义地层参数，尚无当地实测地层资料</p>
+              <p>坐标：高德 GCJ-02；GPS 数据需先转换</p>
+            </div>
+            <div>
+              <Label htmlFor="gw-grid">计算网格</Label>
+              <select
+                id="gw-grid"
+                value={grid}
+                disabled={busy}
+                onChange={(e) => {
+                  setGrid(e.target.value as "standard" | "fine");
+                  setDirty(true);
+                }}
+                className="mt-2 w-full rounded-md border p-2 text-sm"
+              >
+                <option value="fine">较细网格 · 48 × 32 × 9</option>
+                <option value="standard">快速演示 · 24 × 16 × 9</option>
+              </select>
             </div>
             <p className="text-xs leading-6 text-slate-500">
               示例坐标与参数仅用于展示。计算采用饱和、稳态水流与保守溶质假设，暂不考虑吸附和降解。
@@ -579,9 +600,8 @@ export default function GroundwaterWorkspace() {
                 <div className="flex flex-wrap gap-2">
                   {(
                     [
-                      ["plan", "二维网格"],
-                      ["map", "高德地图"],
-                      ["volume", "三维地层"],
+                      ["map", "二维实景地图"],
+                      ["volume", "三维地形与地下"],
                     ] as const
                   ).map(([id, label]) => (
                     <Button
@@ -606,10 +626,10 @@ export default function GroundwaterWorkspace() {
               </div>
               {dirty && result && (
                 <p className="text-sm text-amber-700 bg-amber-50 rounded-lg p-3">
-                  参数已修改，地图已隐藏旧污染羽；二维网格和三维仍为上次结果。点击“运行模拟”更新。
+                  参数已修改，地图已隐藏旧污染羽；二维和三维均需重新运行才能显示新结果。点击“运行模拟”更新。
                 </p>
               )}
-              {view === "map" && (
+              {
                 <>
                   <label className="text-sm flex items-center gap-2">
                     <input
@@ -623,6 +643,10 @@ export default function GroundwaterWorkspace() {
                     domain={domain}
                     point={point}
                     footprint={footprint}
+                    mode={view === "volume" ? "volume" : "plan"}
+                    cut={cut}
+                    visible={visible}
+                    onPick={pick}
                     result={dirty ? null : result}
                     frame={frame}
                     layer={layer}
@@ -631,18 +655,8 @@ export default function GroundwaterWorkspace() {
                     onSelect={chooseSource}
                   />
                 </>
-              )}
-              {!result && view !== "map" ? (
-                <div className="min-h-[520px] rounded-2xl bg-gradient-to-br from-[#0c2935] to-[#155c64] flex items-center justify-center text-center p-8">
-                  <div className="max-w-md text-white">
-                    <Waves className="size-14 mx-auto mb-6 text-teal-200" />
-                    <h2 className="text-2xl mb-3">从地层到污染羽</h2>
-                    <p className="text-sm leading-7 text-white/70">
-                      填写右侧参数，或载入示例后运行模拟。二维与三维共享同一套浓度结果。
-                    </p>
-                  </div>
-                </div>
-              ) : result ? (
+              }
+              {result ? (
                 <>
                   <div className="flex flex-wrap items-center gap-4">
                     {view !== "volume" ? (
@@ -697,22 +711,6 @@ export default function GroundwaterWorkspace() {
                       </>
                     )}
                   </div>
-                  {view === "volume" ? (
-                    <VolumeView
-                      result={result}
-                      frame={frame}
-                      cut={cut}
-                      visible={visible}
-                      onPick={pick}
-                    />
-                  ) : view === "map" ? null : (
-                    <PlanView
-                      result={result}
-                      frame={frame}
-                      layer={layer}
-                      onPick={pick}
-                    />
-                  )}
                   <div className="flex items-center gap-3 text-xs text-slate-500">
                     <span>0</span>
                     <div
@@ -816,7 +814,7 @@ export default function GroundwaterWorkspace() {
             </Card>
           )}
           <p className="text-xs leading-6 text-slate-500">
-            西、东边界固定水头，其他边界不透水；进入边界的水浓度为零。地质层内继续划分垂向网格，计算考虑对流及弥散张量的对角项。示例结果用于理解迁移过程，实测预测需补充现场参数并校准。
+            西、东边界固定水头，其他边界不透水；进入边界的水浓度为零。地质层内继续划分垂向网格，计算考虑对流及弥散张量的对角项。地下模型以释放点地表高程为水平基准面，透视叠加用于空间展示，未将地形起伏耦合进水流方程。示例结果用于理解迁移过程，实测预测需补充现场参数并校准。
           </p>
         </div>
       </div>
