@@ -10,11 +10,13 @@ type Role = 'admin' | 'enterprise';
 
 const links = {
   admin: [
+    { href: '/admin/simulation', label: '污染模拟', icon: Activity },
     { href: '/admin', label: '园区概览', icon: Home },
     { href: '/admin/management', label: '审批管理', icon: Building2 },
     { href: '/admin/monitoring', label: '实时监测', icon: Activity },
   ],
   enterprise: [
+    { href: '/enterprise/simulation', label: '污染模拟', icon: Activity },
     { href: '/enterprise', label: '企业首页', icon: Home },
     { href: '/enterprise/monitoring', label: '排污点监测', icon: Activity },
     { href: '/enterprise/cdc', label: 'CDC 分析', icon: BarChart3 },

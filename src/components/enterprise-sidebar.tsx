@@ -24,6 +24,7 @@ interface EnterpriseSidebarProps {
 const menuItems = [
   { id: 'home', label: '首页（污染物管理）', icon: Home, href: '/enterprise' },
   { id: 'monitor', label: '排污点监测', icon: Radio, href: '/enterprise/monitoring' },
+  { id: 'simulation', label: '地下水污染模拟', icon: Radio, href: '/enterprise/simulation' },
   { id: 'cdc', label: 'CDC 分析', icon: BarChart3, href: '/enterprise/cdc' },
   { id: 'knowledge', label: '小水滴资料库', icon: BookOpen, href: '/enterprise/knowledge' },
   { id: 'profile', label: '个人中心', icon: User, href: '/enterprise/profile' },
