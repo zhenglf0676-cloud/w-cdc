@@ -23,7 +23,7 @@ export const scenarioSchema = z
     latitude: z.number().finite().min(-85).max(85),
     days: positive.max(3650),
     molecular: z.number().finite().min(0).max(1),
-    layers: z.array(layerSchema).length(3),
+    layers: z.array(layerSchema).min(1).max(8),
     source: z.object({
       x: z.number().finite().min(0),
       y: z.number().finite().min(0),

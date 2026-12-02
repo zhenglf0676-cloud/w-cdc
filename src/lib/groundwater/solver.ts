@@ -24,7 +24,7 @@ export function simulate(
   const s = scenarioSchema.parse(input),
     nx = s.grid === "fine" ? 48 : 24,
     ny = s.grid === "fine" ? 32 : 16,
-    nz = 9,
+    nz = s.layers.length * 3,
     dx = s.length / nx,
     dy = s.width / ny;
   const cells: Cell[] = [],
