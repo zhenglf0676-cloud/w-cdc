@@ -70,3 +70,19 @@ test("layer cloud averages preserve layer mass and picking clamps at every edge"
         }
   }
 });
+
+test("enhanced color scale preserves numeric labels and does not alter concentration data", async () => {
+  const { concentrationFraction, concentrationTick } =
+    await import("../src/lib/groundwater/display");
+  for (const enhanced of [false, true])
+    for (const value of [0, 0.001, 0.1, 1, 10]) {
+      const fraction = concentrationFraction(value, 10, enhanced);
+      assert.ok(
+        Math.abs(concentrationTick(fraction, 10, enhanced) - value) < 1e-10,
+      );
+    }
+  assert.ok(
+    concentrationFraction(0.01, 10, true) >
+      concentrationFraction(0.01, 10, false),
+  );
+});

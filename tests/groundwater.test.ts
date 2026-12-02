@@ -199,3 +199,18 @@ test("empty and excessive layer lists are rejected", () => {
   s.layers = Array.from({ length: 9 }, () => ({ ...example.layers[0] }));
   assert.equal(scenarioSchema.safeParse(s).success, false);
 });
+
+test("demonstration visibly migrates and broadens while retaining mass balance", () => {
+  const r = simulate(copy()),
+    early = r.frames[10],
+    end = r.frames[60];
+  const center = (f: typeof end) =>
+    r.cells.reduce((n, c, i) => n + c.x * c.pore * f.concentration[i], 0) /
+    f.mass;
+  assert.ok(center(end) - center(early) > 50);
+  assert.ok(
+    end.concentration.filter((c) => c > r.max * 0.001).length >
+      early.concentration.filter((c) => c > r.max * 0.001).length * 3,
+  );
+  assert.ok(Math.abs(end.mass + end.exited - end.injected) < 1e-6);
+});
