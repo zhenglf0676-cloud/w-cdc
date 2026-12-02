@@ -1,7 +1,18 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Play, Pause, RotateCcw, Waves, Download, Loader2 } from "lucide-react";
+import {
+  Play,
+  Pause,
+  RotateCcw,
+  Waves,
+  Download,
+  Loader2,
+  Layers3,
+  Plus,
+  Trash2,
+  Map as MapIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -23,6 +34,7 @@ import {
   type Point,
   type MapDomain,
 } from "@/lib/groundwater/geometry";
+import { layerDepths, layerMean, soilColors } from "@/lib/groundwater/display";
 type FlatValues = Record<string, string>;
 const fields = [
   ["length", "范围东西长（m）"],
@@ -69,7 +81,7 @@ export default function GroundwaterWorkspace() {
     }),
     [mode, setMode] = useState<"pulse" | "continuous">("continuous"),
     [result, setResult] = useState<Simulation | null>(null),
-    [view, setView] = useState<"plan" | "volume" | "map">("map"),
+    [view, setView] = useState<"plan" | "volume">("plan"),
     [layer, setLayer] = useState(0),
     [frame, setFrame] = useState(0),
     [playing, setPlaying] = useState(false),
@@ -79,8 +91,15 @@ export default function GroundwaterWorkspace() {
     [dirty, setDirty] = useState(false),
     [cut, setCut] = useState(100),
     [visible, setVisible] = useState([true, true, true]),
-    [satellite, setSatellite] = useState(true),
+    [split, setSplit] = useState(true),
+    [gap, setGap] = useState(12),
+    [opacity, setOpacity] = useState(22),
+    [solo, setSolo] = useState(false),
     [selected, setSelected] = useState<number | null>(null);
+  const [layerCount, setLayerCount] = useState(3);
+  const [dataOrigin, setDataOrigin] = useState<
+    "manual" | "example" | "adjusted"
+  >("manual");
   const [grid, setGrid] = useState<"standard" | "fine">("fine");
   const [footprint, setFootprint] = useState<Point[] | undefined>();
   const worker = useRef<Worker | null>(null);
@@ -117,6 +136,82 @@ export default function GroundwaterWorkspace() {
     [values],
   );
   const geoPoint = point ? toGeographic(point, domain) : null;
+  const strata = useMemo(
+    () =>
+      Array.from({ length: layerCount }, (_, i) => ({
+        name: values[`l${i}.name`]?.trim() || `第${i + 1}层`,
+        thickness: Number.isFinite(Number(values[`l${i}.thickness`]))
+          ? Math.max(0, Math.min(1000, Number(values[`l${i}.thickness`]) || 0))
+          : 0,
+      })),
+    [values, layerCount],
+  );
+  const depths = layerDepths(strata),
+    totalDepth = depths.at(-1)?.bottom ?? 0;
+  const validLayers = strata.every(
+    (l) => Number.isFinite(l.thickness) && l.thickness > 0,
+  );
+  const displayedResult = dirty ? null : result;
+  function invalidate() {
+    setDirty(true);
+    setPlaying(false);
+    setSelected(null);
+  }
+  function changeLayers(remove?: number) {
+    if (
+      busy ||
+      (remove === undefined && layerCount >= 8) ||
+      (remove !== undefined && layerCount <= 1)
+    )
+      return;
+    setValues((v) => {
+      const next = { ...v };
+      for (let i = 0; i < 8; i++) {
+        delete next[`l${i}.name`];
+        for (const [key] of layerFields) delete next[`l${i}.${key}`];
+      }
+      const indices = Array.from({ length: layerCount }, (_, i) => i).filter(
+        (i) => i !== remove,
+      );
+      indices.forEach((old, i) => {
+        next[`l${i}.name`] = v[`l${old}.name`] ?? `第${i + 1}层`;
+        for (const [key] of layerFields)
+          next[`l${i}.${key}`] = v[`l${old}.${key}`] ?? "";
+      });
+      if (remove === undefined)
+        next[`l${layerCount}.name`] = `第${layerCount + 1}层`;
+      return next;
+    });
+    const count = layerCount + (remove === undefined ? 1 : -1);
+    setLayerCount(count);
+    setVisible(Array(count).fill(true));
+    setLayer(0);
+    setSolo(false);
+    invalidate();
+    setDataOrigin((v) => (v === "manual" ? v : "adjusted"));
+  }
+  function fillExample() {
+    setValues((v) => ({
+      ...flatten(example),
+      ...Object.fromEntries(
+        (["longitude", "latitude", "length", "width"] as const).map((k) => [
+          k,
+          v[k] || String(example[k]),
+        ]),
+      ),
+      ...(point
+        ? { "source.x": v["source.x"], "source.y": v["source.y"] }
+        : {}),
+    }));
+    setLayerCount(example.layers.length);
+    setLayer(0);
+    setVisible(example.layers.map(() => true));
+    setSolo(false);
+    setMode(example.source.mode);
+    setDataOrigin("example");
+    invalidate();
+  }
+
   function chooseSource(points: Point[]) {
     if (!points.length || busy) return;
     if (points.length > 64) {
@@ -167,6 +262,7 @@ export default function GroundwaterWorkspace() {
     setPlaying(false);
   }
   function editValue(key: string, value: string) {
+    setDataOrigin((v) => (v === "manual" ? v : "adjusted"));
     if ((key === "source.x" || key === "source.y") && footprint) {
       const axis = key === "source.x" ? 0 : 1,
         previous = Number(values[key]),
@@ -180,13 +276,12 @@ export default function GroundwaterWorkspace() {
         );
     }
     setValues((v) => ({ ...v, [key]: value }));
-    setDirty(true);
-    setPlaying(false);
+    invalidate();
   }
   function field(key: string, label: string) {
     return (
       <div key={key} className="space-y-1.5">
-        <Label htmlFor={`gw-${key}`} className="text-xs text-slate-600">
+        <Label htmlFor={`gw-${key}`} className="text-sm text-slate-600">
           {label}
         </Label>
         <Input
@@ -218,7 +313,7 @@ export default function GroundwaterWorkspace() {
         version: 1,
         grid,
         ...Object.fromEntries(fields.map(([key]) => [key, num(key)])),
-        layers: [0, 1, 2].map((i) => ({
+        layers: Array.from({ length: layerCount }, (_, i) => ({
           name: values[`l${i}.name`] ?? "",
           ...Object.fromEntries(
             layerFields.map(([key]) => [key, num(`l${i}.${key}`)]),
@@ -264,6 +359,11 @@ export default function GroundwaterWorkspace() {
           setResult(m.result);
           setFrame(0);
           setSelected(null);
+          setVisible(m.result.scenario.layers.map(() => true));
+          setLayer((v) => Math.min(v, m.result.scenario.layers.length - 1));
+          setSolo(false);
+          setView("plan");
+          setPlaying(true);
           setDirty(false);
         }
         w.terminate();
@@ -301,18 +401,18 @@ export default function GroundwaterWorkspace() {
             GROUNDWATER TRANSPORT
           </p>
           <h1 className="text-2xl font-semibold text-slate-900">
-            地下水污染模拟
+            污染扩散工作台
           </h1>
           <p className="mt-2 text-sm text-slate-500">
-            在地图上选择释放点或圈选面源，在右侧调整参数并运行模拟。
+            地图选源、设置土层，先看平面扩散，再展开地下分层。
           </p>
         </div>
         <span className="rounded-full bg-teal-50 px-4 py-2 text-xs text-teal-800">
-          地图选源 · 参数可调整
+          平面云图 · 土层拆分
         </span>
       </div>
       <div className="grid xl:grid-cols-[minmax(0,1fr)_370px] gap-6 items-start">
-        <Card className="order-2">
+        <Card className="order-2 rounded-2xl border-slate-200/80 shadow-sm xl:max-h-[calc(100vh-6rem)] xl:overflow-y-auto">
           <CardContent className="p-5 space-y-5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-semibold">模拟参数</h2>
@@ -320,54 +420,23 @@ export default function GroundwaterWorkspace() {
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => {
-                  setValues((v) => ({
-                    ...flatten(example),
-                    ...Object.fromEntries(
-                      (
-                        ["longitude", "latitude", "length", "width"] as const
-                      ).map((k) => [k, v[k] || String(example[k])]),
-                    ),
-                    ...(point
-                      ? Object.fromEntries(
-                          Object.entries(v).filter(
-                            ([k, value]) =>
-                              k.startsWith("source.") && value.trim(),
-                          ),
-                        )
-                      : {}),
-                  }));
-                  if (!point) setMode(example.source.mode);
-                  setDirty(true);
-                }}
+                onClick={fillExample}
               >
-                填入示例参数
+                填入演示参数
               </Button>
             </div>
-            <div className="space-y-2 rounded-lg bg-sky-50 p-3 text-xs text-sky-900">
-              <p>地表：高德三维地形</p>
-              <p>地下：自定义地层参数，尚无当地实测地层资料</p>
-              <p>坐标：高德 GCJ-02；GPS 数据需先转换</p>
+            <div className="rounded-xl border border-teal-100 bg-teal-50/60 p-3 text-sm leading-6 text-teal-900">
+              <p className="font-medium">
+                {dataOrigin === "manual"
+                  ? "手动填写"
+                  : dataOrigin === "example"
+                    ? "演示参数"
+                    : "演示参数 · 已修改"}
+              </p>
+              <p className="text-xs text-slate-600">
+                土层与物性由你设定，地图仅用于定位。填入演示参数可快速体验，后续可接文件导入。
+              </p>
             </div>
-            <div>
-              <Label htmlFor="gw-grid">计算网格</Label>
-              <select
-                id="gw-grid"
-                value={grid}
-                disabled={busy}
-                onChange={(e) => {
-                  setGrid(e.target.value as "standard" | "fine");
-                  setDirty(true);
-                }}
-                className="mt-2 w-full rounded-md border p-2 text-sm"
-              >
-                <option value="fine">较细网格 · 48 × 32 × 9</option>
-                <option value="standard">快速演示 · 24 × 16 × 9</option>
-              </select>
-            </div>
-            <p className="text-xs leading-6 text-slate-500">
-              示例坐标与参数仅用于展示。计算采用饱和、稳态水流与保守溶质假设，暂不考虑吸附和降解。
-            </p>
             <details open>
               <summary className="cursor-pointer font-medium text-sm mb-4">
                 释放源参数
@@ -377,13 +446,13 @@ export default function GroundwaterWorkspace() {
                   {footprint ? "区域面源" : point ? "点源" : "尚未选择释放源"}
                 </p>
                 {geoPoint && (
-                  <p className="text-xs text-slate-600">
+                  <p className="text-sm text-slate-600">
                     中心经度 {geoPoint[0].toFixed(6)} · 纬度{" "}
                     {geoPoint[1].toFixed(6)}
                   </p>
                 )}
                 {footprint && (
-                  <p className="text-xs text-slate-600">
+                  <p className="text-sm text-slate-600">
                     释放面积{" "}
                     {Number.isFinite(polygonArea(footprint))
                       ? polygonArea(footprint).toFixed(2)
@@ -416,7 +485,7 @@ export default function GroundwaterWorkspace() {
                   disabled={busy}
                   onChange={(e) => {
                     setMode(e.target.value as "pulse" | "continuous");
-                    setDirty(true);
+                    invalidate();
                   }}
                   className="mt-2 w-full border rounded-md p-2 text-sm"
                 >
@@ -540,19 +609,98 @@ export default function GroundwaterWorkspace() {
                 {fields.map(([key, label]) => field(key, label))}
               </div>
             </details>
-            {[0, 1, 2].map((i) => (
-              <details key={i}>
-                <summary className="cursor-pointer font-medium text-sm mb-4">
-                  {["上层", "中层", "下层"][i]}地质参数
-                </summary>
-                <div className="grid grid-cols-2 gap-3">
-                  {field(`l${i}.name`, "地层名称")}
-                  {layerFields.map(([key, label]) =>
-                    field(`l${i}.${key}`, label),
-                  )}
-                </div>
-              </details>
-            ))}
+            <section className="space-y-3 border-t pt-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-sm">
+                  土层结构 · {layerCount} 层
+                </h3>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || layerCount >= 8}
+                  onClick={() => changeLayers()}
+                >
+                  <Plus className="size-3.5" />
+                  添加土层
+                </Button>
+              </div>
+              <p className="text-xs text-slate-500">
+                从上至下排列，填写厚度后自动累计埋深。支持 1—8 层。
+              </p>
+              {depths.map((l, i) => (
+                <details
+                  key={i}
+                  className="rounded-xl border border-slate-200 p-3"
+                  open={i === layer}
+                >
+                  <summary className="cursor-pointer text-sm font-medium">
+                    <span
+                      className="mr-2 inline-block size-2.5 rounded-sm"
+                      style={{ background: soilColors[i] }}
+                    />
+                    {l.name}
+                    <span className="ml-2 font-normal text-slate-500">
+                      {l.thickness > 0
+                        ? `${l.top.toFixed(1)}—${l.bottom.toFixed(1)} m`
+                        : "厚度待填写"}
+                    </span>
+                  </summary>
+                  <div className="mt-4 grid grid-cols-2 gap-3">
+                    {field(`l${i}.name`, "土层名称")}
+                    {field(`l${i}.thickness`, "土层厚度（m）")}
+                  </div>
+                  <details className="mt-4">
+                    <summary className="cursor-pointer text-sm text-teal-800">
+                      物性与边界水头
+                    </summary>
+                    <div className="mt-3 grid grid-cols-2 gap-3">
+                      {layerFields
+                        .filter(([key]) => key !== "thickness")
+                        .map(([key, label]) => field(`l${i}.${key}`, label))}
+                    </div>
+                  </details>
+                  <Button
+                    className="mt-3 text-slate-500"
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || layerCount <= 1}
+                    onClick={() => changeLayers(i)}
+                  >
+                    <Trash2 className="size-3.5" />
+                    删除本层
+                  </Button>
+                </details>
+              ))}
+              <p className="text-sm text-slate-600">
+                总深度{" "}
+                <strong>
+                  {validLayers ? `${totalDepth.toFixed(1)} m` : "待填写"}
+                </strong>
+              </p>
+            </section>
+            <section className="space-y-3 border-t pt-4">
+              <h3 className="text-sm font-semibold">计算设置</h3>
+              <Label htmlFor="gw-grid">计算网格</Label>
+              <select
+                id="gw-grid"
+                value={grid}
+                disabled={busy}
+                onChange={(e) => {
+                  setGrid(e.target.value as "standard" | "fine");
+                  invalidate();
+                }}
+                className="w-full rounded-md border p-2 text-sm"
+              >
+                <option value="fine">较细 · 48 × 32 × {layerCount * 3}</option>
+                <option value="standard">
+                  快速 · 24 × 16 × {layerCount * 3}
+                </option>
+              </select>
+              <p className="text-xs text-slate-500">
+                每个地质层再细分 3
+                个垂向计算单元。所有边界水头使用同一高程基准。
+              </p>
+            </section>
             <div className="border-t pt-4 space-y-3">
               <Button
                 className="w-full bg-teal-700 hover:bg-teal-800"
@@ -580,7 +728,7 @@ export default function GroundwaterWorkspace() {
                 </Button>
               )}
               <p className="text-xs text-slate-500">
-                后续支持文件导入；当前可导出已运行情景的 JSON 参数。
+                数据暂时保存在当前页面。后续文件导入将填入同一套参数表。
               </p>
             </div>
             {error && (
@@ -593,124 +741,181 @@ export default function GroundwaterWorkspace() {
             )}
           </CardContent>
         </Card>
-        <div className="space-y-4 min-w-0 order-1">
+        <div className="space-y-4 min-w-0 order-1 xl:sticky xl:top-6">
           <Card>
             <CardContent className="p-4 md:p-5 space-y-4">
-              <div className="flex flex-wrap justify-between items-center gap-3">
-                <div className="flex flex-wrap gap-2">
-                  {(
-                    [
-                      ["map", "二维实景地图"],
-                      ["volume", "三维地形与地下"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <Button
-                      key={id}
-                      variant={view === id ? "default" : "outline"}
-                      size="sm"
-                      onClick={() => setView(id)}
-                    >
-                      {label}
-                    </Button>
-                  ))}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-semibold text-slate-900">
+                    {view === "plan" ? "平面污染扩散" : "地下土层分解"}
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {view === "plan"
+                      ? "当前土层厚度平均浓度"
+                      : "土体与所属污染羽同步移动"}
+                  </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!result}
-                  onClick={exportScenario}
-                >
-                  <Download className="size-4" />
-                  导出参数
-                </Button>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant={view === "plan" ? "default" : "outline"}
+                    onClick={() => setView("plan")}
+                  >
+                    <MapIcon className="size-4" />
+                    平面扩散
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={view === "volume" ? "default" : "outline"}
+                    disabled={!validLayers}
+                    onClick={() => {
+                      setView("volume");
+                      setSplit(true);
+                    }}
+                  >
+                    <Layers3 className="size-4" />
+                    土层拆分
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    disabled={!result || dirty}
+                    aria-label="导出情景参数"
+                    onClick={exportScenario}
+                  >
+                    <Download className="size-4" />
+                  </Button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {depths.map((l, i) => (
+                  <button
+                    key={i}
+                    aria-pressed={layer === i}
+                    onClick={() => {
+                      setLayer(i);
+                      setSelected(null);
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-left text-sm transition-colors ${layer === i ? "border-teal-500 bg-teal-50 text-teal-900" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
+                  >
+                    <span
+                      className="mr-2 inline-block size-2 rounded-sm"
+                      style={{ background: soilColors[i] }}
+                    />
+                    {l.name}
+                    <span className="ml-2 text-xs opacity-70">
+                      {l.thickness > 0
+                        ? `${l.top.toFixed(1)}—${l.bottom.toFixed(1)} m`
+                        : "待填写"}
+                    </span>
+                  </button>
+                ))}
               </div>
               {dirty && result && (
-                <p className="text-sm text-amber-700 bg-amber-50 rounded-lg p-3">
-                  参数已修改，地图已隐藏旧污染羽；二维和三维均需重新运行才能显示新结果。点击“运行模拟”更新。
+                <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+                  参数已修改，旧云图已隐藏。重新运行后更新扩散结果。
                 </p>
               )}
-              {
-                <>
-                  <label className="text-sm flex items-center gap-2">
+              {view === "volume" && (
+                <div className="flex flex-wrap items-center gap-4 rounded-xl bg-slate-50 p-3 text-sm">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSplit((v) => !v)}
+                  >
+                    {split ? "合拢土体" : "展开土层"}
+                  </Button>
+                  <label className="flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={satellite}
-                      onChange={(e) => setSatellite(e.target.checked)}
+                      checked={solo}
+                      onChange={(e) => setSolo(e.target.checked)}
                     />
-                    卫星底图
+                    仅看选中层
                   </label>
-                  <MapView
-                    domain={domain}
-                    point={point}
-                    footprint={footprint}
-                    mode={view === "volume" ? "volume" : "plan"}
-                    cut={cut}
-                    visible={visible}
-                    onPick={pick}
-                    result={dirty ? null : result}
-                    frame={frame}
-                    layer={layer}
-                    satellite={satellite}
-                    disabled={busy}
-                    onSelect={chooseSource}
-                  />
-                </>
-              }
-              {result ? (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={visible[layer] ?? true}
+                      onChange={(e) =>
+                        setVisible((v) =>
+                          v.map((shown, i) =>
+                            i === layer ? e.target.checked : shown,
+                          ),
+                        )
+                      }
+                    />
+                    显示选中层
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    层间距 {gap} m
+                    <input
+                      aria-label="土层展开间距"
+                      type="range"
+                      min="0"
+                      max="60"
+                      value={gap}
+                      disabled={!split}
+                      onChange={(e) => setGap(Number(e.target.value))}
+                      className="w-24 accent-teal-700"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    土体不透明度 {opacity}%
+                    <input
+                      aria-label="土体不透明度"
+                      type="range"
+                      min="5"
+                      max="65"
+                      value={opacity}
+                      onChange={(e) => setOpacity(Number(e.target.value))}
+                      className="w-24 accent-teal-700"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    剖切保留 {cut}%
+                    <input
+                      aria-label="三维剖切保留比例"
+                      type="range"
+                      min="10"
+                      max="100"
+                      value={cut}
+                      onChange={(e) => setCut(Number(e.target.value))}
+                      className="w-24 accent-teal-700"
+                    />
+                  </label>
+                </div>
+              )}
+              <MapView
+                domain={domain}
+                strata={strata}
+                point={point}
+                footprint={footprint}
+                mode={view}
+                split={split}
+                gap={gap}
+                opacity={opacity}
+                solo={solo}
+                cut={view === "volume" ? cut : 100}
+                visible={visible}
+                onPick={pick}
+                onLayerSelect={(i) => {
+                  setLayer(i);
+                  setSelected(null);
+                }}
+                result={displayedResult}
+                frame={frame}
+                layer={layer}
+                disabled={busy}
+                onSelect={chooseSource}
+              />
+              {!result && (
+                <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+                  选择释放源后填写参数，或填入演示参数并运行。厚度填写完整后可提前查看土层拆分。
+                </p>
+              )}
+              {displayedResult ? (
                 <>
-                  <div className="flex flex-wrap items-center gap-4">
-                    {view !== "volume" ? (
-                      <>
-                        <Label htmlFor="gw-layer">查看地层</Label>
-                        <select
-                          id="gw-layer"
-                          value={layer}
-                          onChange={(e) => {
-                            setLayer(Number(e.target.value));
-                            setSelected(null);
-                          }}
-                          className="rounded-md border px-3 py-2 text-sm"
-                        >
-                          {result.scenario.layers.map((l, i) => (
-                            <option key={i} value={i}>
-                              {l.name}
-                            </option>
-                          ))}
-                        </select>
-                      </>
-                    ) : (
-                      <>
-                        {result.scenario.layers.map((l, i) => (
-                          <label key={i} className="text-xs">
-                            <input
-                              type="checkbox"
-                              checked={visible[i]}
-                              onChange={(e) =>
-                                setVisible((v) =>
-                                  v.map((b, n) =>
-                                    n === i ? e.target.checked : b,
-                                  ),
-                                )
-                              }
-                            />{" "}
-                            {l.name}
-                          </label>
-                        ))}
-                        <label className="text-xs">
-                          剖切保留 {cut}%
-                          <input
-                            aria-label="三维剖切保留比例"
-                            type="range"
-                            min="10"
-                            max="100"
-                            value={cut}
-                            onChange={(e) => setCut(Number(e.target.value))}
-                            className="ml-2 align-middle accent-teal-600"
-                          />
-                        </label>
-                      </>
-                    )}
-                  </div>
                   <div className="flex items-center gap-3 text-xs text-slate-500">
                     <span>0</span>
                     <div
@@ -720,7 +925,7 @@ export default function GroundwaterWorkspace() {
                           "linear-gradient(to right,rgb(38,104,205),rgb(30,188,194),rgb(148,214,110),rgb(255,198,73),rgb(230,68,58))",
                       }}
                     />
-                    <span>{result.max.toPrecision(3)} mg/L</span>
+                    <span>{displayedResult.max.toPrecision(3)} mg/L</span>
                     <span>全时段固定色标</span>
                   </div>
                   <div className="flex items-center gap-3">
@@ -770,7 +975,7 @@ export default function GroundwaterWorkspace() {
               ) : null}
             </CardContent>
           </Card>
-          {result && snapshot && (
+          {displayedResult && snapshot && (
             <div className="grid sm:grid-cols-3 gap-3">
               {[
                 ["域内污染质量", `${snapshot.mass.toFixed(2)} g`],
@@ -794,11 +999,11 @@ export default function GroundwaterWorkspace() {
               ))}
             </div>
           )}
-          {cell && snapshot && selected !== null && (
+          {!dirty && cell && snapshot && selected !== null && (
             <Card>
               <CardContent className="p-5 text-sm space-y-2">
                 <h3 className="font-semibold">
-                  网格浓度 · {result?.scenario.layers[cell.layer].name}
+                  浓度查询 · {result?.scenario.layers[cell.layer].name}
                 </h3>
                 <p>
                   位置：东向 {cell.x.toFixed(1)} m，北向 {cell.y.toFixed(1)}{" "}
@@ -807,14 +1012,23 @@ export default function GroundwaterWorkspace() {
                 <p className="text-teal-700 font-semibold">
                   {snapshot.concentration[selected].toPrecision(4)} mg/L
                 </p>
+                {result && (
+                  <p className="text-sm text-slate-600">
+                    本层厚度平均浓度：
+                    {layerMean(result, frame, cell.layer)[
+                      Math.floor(selected % (result.nx * result.ny))
+                    ].toPrecision(4)}{" "}
+                    mg/L
+                  </p>
+                )}
                 <p className="text-xs text-slate-500">
-                  点击值为所选网格浓度，二维颜色为本层厚度方向的加权平均。
+                  单元浓度为计算原值。平面云图显示土层厚度平均浓度，平滑插值仅用于展示。
                 </p>
               </CardContent>
             </Card>
           )}
           <p className="text-xs leading-6 text-slate-500">
-            西、东边界固定水头，其他边界不透水；进入边界的水浓度为零。地质层内继续划分垂向网格，计算考虑对流及弥散张量的对角项。地下模型以释放点地表高程为水平基准面，透视叠加用于空间展示，未将地形起伏耦合进水流方程。示例结果用于理解迁移过程，实测预测需补充现场参数并校准。
+            西、东边界固定水头，其他边界不透水；进入边界的水浓度为零。地质层内继续划分垂向网格，计算考虑对流及弥散张量的对角项。土体采用水平分层，拆分间距及整体抬升仅用于展示，埋深始终从模型顶部向下累计。示例结果用于理解迁移过程，实测预测需补充现场参数并校准。
           </p>
         </div>
       </div>

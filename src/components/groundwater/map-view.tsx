@@ -34,15 +34,23 @@ export default function MapView(props: SceneProps) {
         current.current.onSelect(m.points);
       else if (m.type === "groundwater-cell" && Number.isInteger(m.id))
         current.current.onPick?.(m.id!);
+      else if (
+        m.type === "groundwater-layer" &&
+        Number.isInteger(m.id) &&
+        m.id! >= 0 &&
+        m.id! < current.current.strata.length
+      )
+        current.current.onLayerSelect?.(m.id!);
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, []);
   useEffect(() => {
     if (!connected) return;
-    const { onSelect, onPick, ...data } = props;
+    const { onSelect, onPick, onLayerSelect, ...data } = props;
     void onSelect;
     void onPick;
+    void onLayerSelect;
     const result = data.result
       ? {
           ...data.result,
@@ -64,7 +72,13 @@ export default function MapView(props: SceneProps) {
         ref={frame}
         src="/groundwater-scene"
         title="真实地理环境中的地下水模拟"
-        className="w-full h-[800px] rounded-xl border-0"
+        className="w-full h-[760px] rounded-xl border-0"
+        onLoad={() =>
+          frame.current?.contentWindow?.postMessage(
+            { type: "groundwater-scene-ping" },
+            location.origin,
+          )
+        }
       />
       {!connected && (
         <p
