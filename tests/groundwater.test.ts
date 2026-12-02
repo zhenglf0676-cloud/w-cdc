@@ -160,3 +160,42 @@ test("fine grid increases actual solver resolution while conserving source mass"
   for (const f of r.frames)
     assert.ok(Math.abs(f.injected - f.mass - f.exited) < 1e-6);
 });
+
+test("one, five and eight geological layers retain depth mapping and mass conservation", () => {
+  for (const count of [1, 5, 8]) {
+    const s = copy();
+    s.layers = Array.from({ length: count }, (_, i) => ({
+      ...s.layers[0],
+      name: `Layer ${i + 1}`,
+      thickness: i + 2,
+      headLeft: 30,
+      headRight: 30,
+      alphaL: 0,
+      alphaH: 0,
+      alphaV: 0,
+    }));
+    s.molecular = 0;
+    s.days = 2;
+    s.source = {
+      ...s.source,
+      mode: "pulse",
+      amount: 123,
+      depth: s.layers.reduce((n, l) => n + l.thickness, 0) - 0.1,
+    };
+    const r = simulate(s);
+    assert.equal(r.nz, count * 3);
+    assert.equal(r.cells.length, r.nx * r.ny * count * 3);
+    const source = r.frames[0].concentration.findIndex((c) => c > 0);
+    assert.equal(r.cells[source].layer, count - 1);
+    for (const frame of r.frames)
+      assert.ok(Math.abs(frame.mass + frame.exited - frame.injected) < 1e-7);
+  }
+});
+
+test("empty and excessive layer lists are rejected", () => {
+  const s = copy();
+  s.layers = [];
+  assert.equal(scenarioSchema.safeParse(s).success, false);
+  s.layers = Array.from({ length: 9 }, () => ({ ...example.layers[0] }));
+  assert.equal(scenarioSchema.safeParse(s).success, false);
+});

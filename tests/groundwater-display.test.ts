@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  cellAt,
+  displayLayerTop,
+  interpolatePlane,
+  layerDepths,
+  layerMean,
+} from "../src/lib/groundwater/display";
+import { simulate } from "../src/lib/groundwater/solver";
+import { example } from "../src/lib/groundwater/model";
+
+test("explosion preserves original depths and introduces only the requested layer gap", () => {
+  const layers = layerDepths([
+    { name: "A", thickness: 5 },
+    { name: "B", thickness: 10 },
+    { name: "C", thickness: 15 },
+  ]);
+  assert.deepEqual(
+    layers.map((l) => [l.top, l.bottom]),
+    [
+      [0, 5],
+      [5, 15],
+      [15, 30],
+    ],
+  );
+  for (const gap of [0, 12, 60]) {
+    const tops = layers.map((l, i) => displayLayerTop(30, l.top, i, 3, gap));
+    assert.equal(tops[0] - 5 - tops[1], gap);
+    assert.equal(tops[1] - 10 - tops[2], gap);
+  }
+});
+test("continuous display interpolation is bounded and preserves grid-center values", () => {
+  const data = new Float32Array([0, 2, 4, 6]);
+  assert.equal(interpolatePlane(data, 2, 2, 0.25, 0.25), 0);
+  assert.equal(interpolatePlane(data, 2, 2, 0.75, 0.75), 6);
+  assert.equal(interpolatePlane(data, 2, 2, 0.5, 0.5), 3);
+  for (const u of [0, 0.1, 0.4, 0.8, 1])
+    for (const v of [0, 0.2, 0.5, 1]) {
+      const n = interpolatePlane(data, 2, 2, u, v);
+      assert.ok(n >= 0 && n <= 6);
+    }
+});
+test("layer cloud averages preserve layer mass and picking clamps at every edge", () => {
+  const s = structuredClone(example);
+  s.days = 1;
+  s.source.mode = "pulse";
+  const r = simulate(s),
+    f = 0,
+    size = r.nx * r.ny;
+  for (let layer = 0; layer < s.layers.length; layer++) {
+    const mean = layerMean(r, f, layer);
+    let mass = 0,
+      represented = 0;
+    for (let a = 0; a < size; a++) {
+      let pore = 0;
+      for (let k = layer * 3; k < layer * 3 + 3; k++) {
+        const id = k * size + a;
+        pore += r.cells[id].pore;
+        mass += r.frames[f].concentration[id] * r.cells[id].pore;
+      }
+      represented += mean[a] * pore;
+    }
+    assert.ok(Math.abs(mass - represented) < 0.001);
+    for (const u of [-1, 0, 1, 2])
+      for (const v of [-1, 0, 1, 2])
+        for (const z of [0, 0.5, 1]) {
+          const id = cellAt(r, layer, u, v, z);
+          assert.equal(r.cells[id].layer, layer);
+        }
+  }
+});
