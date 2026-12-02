@@ -3,6 +3,7 @@ import type { CustomCoords, SceneProps } from "./map-scene";
 import { toGeographic, type Point } from "@/lib/groundwater/geometry";
 import { rgb } from "@/lib/groundwater/model";
 import {
+  concentrationFraction,
   cellAt,
   displayLayerTop,
   interpolatePlane,
@@ -289,8 +290,8 @@ export function attachGroundwaterScene(
                   1 - (y + 0.5) / l.canvas.height,
                 ),
                 a = (y * l.canvas.width + x) * 4;
-              const t = value / (r.max || 1),
-                color = rgb(value, r.max);
+              const t = concentrationFraction(value, r.max, next.enhance),
+                color = rgb(t, 1);
               image.data[a] = color[0];
               image.data[a + 1] = color[1];
               image.data[a + 2] = color[2];
@@ -308,12 +309,10 @@ export function attachGroundwaterScene(
           for (let k = 0; k < 3; k++)
             for (let a = 0; a < size; a++)
               data[k * size + a] = Math.round(
-                Math.max(
-                  0,
-                  Math.min(
-                    1,
-                    values[(i * 3 + 2 - k) * size + a] / (r.max || 1),
-                  ),
+                concentrationFraction(
+                  values[(i * 3 + 2 - k) * size + a],
+                  r.max,
+                  next.enhance,
                 ) * 255,
               );
           if (

@@ -34,7 +34,12 @@ import {
   type Point,
   type MapDomain,
 } from "@/lib/groundwater/geometry";
-import { layerDepths, layerMean, soilColors } from "@/lib/groundwater/display";
+import {
+  concentrationTick,
+  layerDepths,
+  layerMean,
+  soilColors,
+} from "@/lib/groundwater/display";
 type FlatValues = Record<string, string>;
 const fields = [
   ["length", "范围东西长（m）"],
@@ -96,6 +101,7 @@ export default function GroundwaterWorkspace() {
     [opacity, setOpacity] = useState(22),
     [solo, setSolo] = useState(false),
     [selected, setSelected] = useState<number | null>(null);
+  const [enhance, setEnhance] = useState(true);
   const [layerCount, setLayerCount] = useState(3);
   const [dataOrigin, setDataOrigin] = useState<
     "manual" | "example" | "adjusted"
@@ -893,6 +899,7 @@ export default function GroundwaterWorkspace() {
                 footprint={footprint}
                 mode={view}
                 split={split}
+                enhance={enhance}
                 gap={gap}
                 opacity={opacity}
                 solo={solo}
@@ -916,17 +923,37 @@ export default function GroundwaterWorkspace() {
               )}
               {displayedResult ? (
                 <>
-                  <div className="flex items-center gap-3 text-xs text-slate-500">
-                    <span>0</span>
+                  <div className="space-y-2 text-xs text-slate-500">
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={enhance}
+                        onChange={(e) => setEnhance(e.target.checked)}
+                      />
+                      增强低浓度显示（对数色阶）
+                    </label>
                     <div
-                      className="h-2 rounded-full flex-1"
+                      className="h-2 rounded-full"
                       style={{
                         background:
                           "linear-gradient(to right,rgb(38,104,205),rgb(30,188,194),rgb(148,214,110),rgb(255,198,73),rgb(230,68,58))",
                       }}
                     />
-                    <span>{displayedResult.max.toPrecision(3)} mg/L</span>
-                    <span>全时段固定色标</span>
+                    <div className="flex justify-between">
+                      {[0, 0.25, 0.5, 0.75, 1].map((t) => (
+                        <span key={t}>
+                          {concentrationTick(
+                            t,
+                            displayedResult.max,
+                            enhance,
+                          ).toPrecision(3)}
+                        </span>
+                      ))}
+                    </div>
+                    <p>
+                      mg/L · {enhance ? "对数" : "线性"}色阶 · 全时段固定 ·
+                      不改变计算浓度
+                    </p>
                   </div>
                   <div className="flex items-center gap-3">
                     <Button
@@ -1027,9 +1054,28 @@ export default function GroundwaterWorkspace() {
               </CardContent>
             </Card>
           )}
-          <p className="text-xs leading-6 text-slate-500">
-            西、东边界固定水头，其他边界不透水；进入边界的水浓度为零。地质层内继续划分垂向网格，计算考虑对流及弥散张量的对角项。土体采用水平分层，拆分间距及整体抬升仅用于展示，埋深始终从模型顶部向下累计。示例结果用于理解迁移过程，实测预测需补充现场参数并校准。
-          </p>
+          <details className="rounded-xl border bg-white p-4 text-sm text-slate-600">
+            <summary className="cursor-pointer font-medium">
+              模型边界与云图含义
+            </summary>
+            <div className="mt-3 space-y-2 leading-6">
+              <p>
+                蓝色虚线框是所有土层共用的计算范围，范围外不继续求解。橙色面仅表示释放区域，污染物可以向区域外扩散；土层不会按面源边界裁剪。
+              </p>
+              <p>
+                平面：所选土层的孔隙水体积加权平均浓度，不是所有土层的合计；三维：同一次计算中各层内部的浓度分布。土层拆分仅改变展示位置。
+              </p>
+              <p>
+                水流边界：西、东侧固定水头；南、北侧及顶部、底部不透水。内部土层交界允许水流和溶质交换，按各层渗透系数与厚度计算通量。
+              </p>
+              <p>
+                溶质边界：西、东侧外部浓度为零，流出和弥散流失计入质量收支；其余外边界零通量。当前采用饱和稳态水流、保守溶质、对角弥散近似；不包含非饱和入渗、吸附和降解。
+              </p>
+              <p>
+                演示参数用于观察迁移，并非当地实测地层。实际场地预测需现场参数和校准。
+              </p>
+            </div>
+          </details>
         </div>
       </div>
     </main>

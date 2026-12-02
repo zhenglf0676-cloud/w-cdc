@@ -86,6 +86,7 @@ export interface SceneProps {
   disabled: boolean;
   mode: "plan" | "volume";
   split: boolean;
+  enhance: boolean;
   gap: number;
   opacity: number;
   solo: boolean;
@@ -143,7 +144,7 @@ export default function MapScene(props: SceneProps) {
           terrain: false,
           pitch: 0,
           rotation: 0,
-          mapStyle: "amap://styles/darkblue",
+          mapStyle: "amap://styles/whitesmoke",
           showLabel: true,
           resizeEnable: true,
         });
@@ -267,7 +268,7 @@ export default function MapScene(props: SceneProps) {
         [d.length, d.width],
         [0, d.width],
       ].map((p) => toGeographic(p as Point, d)),
-      strokeColor: "#67e8f9",
+      strokeColor: "#0284c7",
       strokeStyle: "dashed",
       fillOpacity: 0,
       strokeWeight: 1,
@@ -289,10 +290,10 @@ export default function MapScene(props: SceneProps) {
       m.add(area);
       geometry.current.push(area);
     }
-    if (point?.every(Number.isFinite)) {
+    if (!footprint?.length && point?.every(Number.isFinite)) {
       const marker = new A.Marker({
         position: toGeographic(point, d),
-        title: footprint ? "面源中心" : "释放点",
+        title: "释放点",
         draggable: !disabled && !footprint,
         zIndex: 80,
       });
@@ -418,7 +419,7 @@ export default function MapScene(props: SceneProps) {
         </Button>
       </div>
       <div className="relative overflow-hidden rounded-2xl border border-slate-800">
-        <div ref={host} className="h-[580px] bg-[#0b172b]" />
+        <div ref={host} className="h-[580px] bg-slate-100" />
         <div
           ref={overlay}
           className="pointer-events-none absolute inset-0 overflow-hidden"
