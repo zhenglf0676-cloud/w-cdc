@@ -85,3 +85,22 @@ export function cellAt(
   const k = layer * 3 + Math.max(0, Math.min(2, Math.floor(depthFraction * 3)));
   return (k * result.ny + j) * result.nx + i;
 }
+
+// Fixed across time; only color/opacity are transformed, never solver or query values.
+export function concentrationFraction(
+  value: number,
+  max: number,
+  enhanced: boolean,
+) {
+  const t = Math.max(0, Math.min(1, value / (max || 1)));
+  return enhanced ? Math.log1p(999 * t) / Math.log(1000) : t;
+}
+export function concentrationTick(
+  fraction: number,
+  max: number,
+  enhanced: boolean,
+) {
+  return (
+    (enhanced ? Math.expm1(fraction * Math.log(1000)) / 999 : fraction) * max
+  );
+}
