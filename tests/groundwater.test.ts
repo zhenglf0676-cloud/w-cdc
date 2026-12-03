@@ -2,7 +2,55 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { simulate } from "../src/lib/groundwater/solver";
 import { example, scenarioSchema } from "../src/lib/groundwater/model";
+import {
+  selectSourceGeometry,
+  toGeographic,
+  type Point,
+} from "../src/lib/groundwater/geometry";
 const copy = () => structuredClone(example);
+test("a map-drawn concave area runs in place and a subsequent point run is independent", () => {
+  const s = copy();
+  s.days = 1;
+  s.molecular = 0;
+  s.layers = s.layers.map((l) => ({
+    ...l,
+    alphaL: 0,
+    alphaH: 0,
+    alphaV: 0,
+    headLeft: 30,
+    headRight: 30,
+  }));
+  const ring: Point[] = [
+    [20, 20],
+    [60, 20],
+    [60, 30],
+    [30, 30],
+    [30, 60],
+    [20, 60],
+  ];
+  const selected = selectSourceGeometry(
+    ring.map((p) => toGeographic(p, s)),
+    s,
+  );
+  s.source = {
+    ...s.source,
+    mode: "pulse",
+    amount: 100,
+    x: selected.point[0],
+    y: selected.point[1],
+    footprint: selected.footprint,
+  };
+  assert.ok(scenarioSchema.safeParse(s).success);
+  const area = simulate(s);
+  assert.ok(Math.abs(area.frames[0].mass - 100) < 1e-6);
+  const occupied = area.frames[0].concentration.filter((v) => v > 0).length;
+  assert.ok(occupied > 1);
+  s.source = { ...s.source, x: 180, y: 100, footprint: undefined };
+  const point = simulate(s);
+  assert.equal(point.frames[0].concentration.filter((v) => v > 0).length, 1);
+  assert.ok(Math.abs(point.frames[0].mass - 100) < 1e-6);
+  assert.ok(Math.abs(area.frames[0].mass - 100) < 1e-6);
+});
 test("finite volumes conserve injected mass and remain nonnegative", () => {
   const r = simulate(copy());
   assert.equal(r.frames.length, 61);
