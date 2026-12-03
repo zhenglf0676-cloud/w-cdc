@@ -59,6 +59,7 @@ interface AMapAPI {
     on: (name: string, cb: (e: { lnglat: LngLat }) => void) => void;
   };
   Polygon: new (opts: unknown) => unknown;
+  Buildings: new (opts: unknown) => unknown;
   MouseTool: new (map: MapInstance) => MouseTool;
   PlaceSearch: new (options: unknown) => {
     search: (
@@ -148,11 +149,23 @@ export default function MapScene(props: SceneProps) {
           rotation: 35,
           mapStyle: "amap://styles/whitesmoke",
           showLabel: true,
+          showBuildingBlock: false,
+          features: ["bg", "road", "point"],
           resizeEnable: true,
         });
         owned = m;
         map.current = m;
         api.current = A;
+        // Use one explicit building layer instead of relying on the basemap theme.
+        m.add(
+          new A.Buildings({
+            visible: true,
+            zooms: [15, 20],
+            heightFactor: 1,
+            opacity: 1,
+            zIndex: 10,
+          }),
+        );
         const mt = new A.MouseTool(m);
         mouse.current = mt;
         m.on("click", (e) => {
@@ -418,6 +431,18 @@ export default function MapScene(props: SceneProps) {
           onClick={centerSite}
         >
           场地居中
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!ready}
+          onClick={() => {
+            selectTool("navigate");
+            map.current?.setPitch(60);
+            map.current?.setZoom(18.5);
+          }}
+        >
+          建筑近景
         </Button>
       </div>
       <div className="relative overflow-hidden rounded-2xl border border-slate-800">
