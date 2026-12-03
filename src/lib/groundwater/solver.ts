@@ -147,10 +147,12 @@ export function simulate(
       counts[a][e.axis]++;
     }
   }
+  const velocities = new Float32Array(n * 3);
   const d = cells.map((c, a) => {
     const l = s.layers[c.layer],
       v = speed[a].map((q, k) => q / Math.max(1, counts[a][k]) / l.porosity),
       norm = Math.hypot(...v);
+    velocities.set(v, a * 3);
     return v.map(
       (x, k) =>
         s.molecular +
@@ -298,6 +300,7 @@ export function simulate(
     nz,
     cells,
     heads,
+    velocities,
     frames,
     max,
     flowResidual: residual,

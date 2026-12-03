@@ -86,6 +86,7 @@ export interface Simulation {
   nz: number;
   cells: Cell[];
   heads: Float64Array;
+  velocities: Float32Array; // x east, y north, z down, m/d
   frames: Snapshot[];
   max: number;
   flowResidual: number;
