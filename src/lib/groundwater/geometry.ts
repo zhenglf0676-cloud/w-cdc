@@ -76,6 +76,72 @@ export function isSimplePolygon(p: Point[]): boolean {
   }
   return true;
 }
+
+// AMap may repeat the last click and/or close the ring. Store an open ring.
+export function selectSourceGeometry(points: Point[], domain: MapDomain) {
+  if (
+    !points.length ||
+    points.some(
+      ([x, y]) =>
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        Math.abs(x) > 180 ||
+        Math.abs(y) > 85,
+    )
+  )
+    throw new Error("请选择有效的释放源坐标。");
+  const cleaned = points.filter((p, i) => {
+    if (i === 0) return true;
+    const a = toLocal(p, domain),
+      b = toLocal(points[i - 1], domain);
+    return Math.hypot(a[0] - b[0], a[1] - b[1]) > 0.001;
+  });
+  if (cleaned.length > 1) {
+    const first = toLocal(cleaned[0], domain),
+      last = toLocal(cleaned.at(-1)!, domain);
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.001)
+      cleaned.pop();
+  }
+  if (points.length !== 1 && (cleaned.length < 3 || cleaned.length > 64))
+    throw new Error("多边形面源需要3—64个不同顶点，请重新绘制。");
+  let nextDomain = domain;
+  let local = cleaned.map((p) => toLocal(p, domain));
+  if (
+    local.length > 1 &&
+    (!isSimplePolygon(local) || polygonArea(local) < 0.0001)
+  )
+    throw new Error("面源边界不能交叉、重叠或共线，请按边界顺序重新绘制。");
+  if (
+    local.some(
+      ([x, y]) => x < 0 || x >= domain.length || y < 0 || y >= domain.width,
+    )
+  ) {
+    const center = polygonCenter(cleaned),
+      scale = meterScale(center[1]);
+    const spanX =
+      (Math.max(...cleaned.map((p) => p[0])) -
+        Math.min(...cleaned.map((p) => p[0]))) *
+      scale[0];
+    const spanY =
+      (Math.max(...cleaned.map((p) => p[1])) -
+        Math.min(...cleaned.map((p) => p[1]))) *
+      scale[1];
+    if (spanX > 4500 || spanY > 4500)
+      throw new Error("请选择园区尺度的释放区域（边长小于4.5 km）。");
+    nextDomain = {
+      longitude: center[0],
+      latitude: center[1],
+      length: Math.max(domain.length, spanX * 1.1, 20),
+      width: Math.max(domain.width, spanY * 1.1, 20),
+    };
+    local = cleaned.map((p) => toLocal(p, nextDomain));
+  }
+  return {
+    domain: nextDomain,
+    point: local.length === 1 ? local[0] : polygonCenter(local),
+    footprint: local.length === 1 ? undefined : local,
+  };
+}
 // Clip a source polygon against a grid cell; sub-grid footprints retain their true overlap area.
 export function overlapArea(
   p: Point[],
