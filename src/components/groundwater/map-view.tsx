@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { SceneProps } from "./map-scene";
+import type { SceneProps, SourceTool } from "./map-scene";
 import type { Point } from "@/lib/groundwater/geometry";
 export default function MapView(props: SceneProps) {
   const frame = useRef<HTMLIFrameElement>(null),
@@ -19,7 +19,12 @@ export default function MapView(props: SceneProps) {
         typeof e.data !== "object"
       )
         return;
-      const m = e.data as { type?: string; points?: Point[]; id?: number };
+      const m = e.data as {
+        type?: string;
+        points?: Point[];
+        id?: number;
+        tool?: SourceTool;
+      };
       if (m.type === "groundwater-scene-ready") {
         setConnected(true);
         setGeneration((n) => n + 1);
@@ -32,6 +37,11 @@ export default function MapView(props: SceneProps) {
         )
       )
         current.current.onSelect(m.points);
+      else if (
+        m.type === "groundwater-source-tool" &&
+        (m.tool === null || m.tool === "point" || m.tool === "polygon")
+      )
+        current.current.onSourceToolChange?.(m.tool);
       else if (m.type === "groundwater-cell" && Number.isInteger(m.id))
         current.current.onPick?.(m.id!);
       else if (
@@ -47,10 +57,12 @@ export default function MapView(props: SceneProps) {
   }, []);
   useEffect(() => {
     if (!connected) return;
-    const { onSelect, onPick, onLayerSelect, ...data } = props;
+    const { onSelect, onPick, onLayerSelect, onSourceToolChange, ...data } =
+      props;
     void onSelect;
     void onPick;
     void onLayerSelect;
+    void onSourceToolChange;
     const result = data.result
       ? {
           ...data.result,

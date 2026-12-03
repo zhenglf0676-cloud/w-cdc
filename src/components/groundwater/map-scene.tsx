@@ -22,6 +22,9 @@ interface MapInstance {
   setLayers: (v: unknown[]) => void;
   setCenter: (p: Point) => void;
   setPitch: (v: number) => void;
+  setRotation: (v: number) => void;
+  setStatus: (v: { doubleClickZoom: boolean }) => void;
+  getZoom: () => number;
   off?: (name: string, cb: () => void) => void;
   setZoom: (v: number) => void;
   customCoords?: CustomCoords;
@@ -45,7 +48,6 @@ interface DrawObject {
 interface MouseTool {
   close: (clear?: boolean) => void;
   polygon: (options: unknown) => void;
-  rectangle: (options: unknown) => void;
   on: (name: string, cb: (e: { obj: DrawObject }) => void) => void;
 }
 interface AMapAPI {
@@ -75,7 +77,8 @@ interface AMapAPI {
     ) => void;
   };
 }
-type Tool = "navigate" | "point" | "polygon" | "rectangle";
+export type SourceTool = "point" | "polygon" | null;
+type Tool = "navigate" | Exclude<SourceTool, null>;
 export interface SceneProps {
   domain: MapDomain;
   strata: Stratum[];
@@ -97,6 +100,7 @@ export interface SceneProps {
   visible: boolean[];
   canPick?: boolean;
   onSelect: (points: Point[]) => void;
+  onSourceToolChange?: (tool: SourceTool) => void;
   onPick?: (id: number) => void;
   onLayerSelect?: (id: number) => void;
 }
@@ -110,6 +114,9 @@ export default function MapScene(props: SceneProps) {
     controller = useRef<ReturnType<typeof attachGroundwaterScene> | null>(null);
   const geometry = useRef<unknown[]>([]),
     toolRef = useRef<Tool>("navigate");
+  const [mapView, setMapView] = useState<"flat" | "perspective">("perspective"),
+    [zoom, setZoom] = useState(17);
+  const mapViewRef = useRef(mapView);
   const [tool, setTool] = useState<Tool>("navigate"),
     [ready, setReady] = useState(false),
     [error, setError] = useState(""),
@@ -145,12 +152,13 @@ export default function MapScene(props: SceneProps) {
           zooms: [3, 20],
           viewMode: "3D",
           terrain: false,
-          pitch: 55,
+          pitch: 45,
           rotation: 35,
-          mapStyle: "amap://styles/whitesmoke",
+          mapStyle: "amap://styles/normal",
           showLabel: true,
+          labelzIndex: 130,
           showBuildingBlock: false,
-          features: ["bg", "road", "point"],
+          features: ["bg", "road", "point", "building"],
           resizeEnable: true,
         });
         owned = m;
@@ -160,12 +168,15 @@ export default function MapScene(props: SceneProps) {
         m.add(
           new A.Buildings({
             visible: true,
-            zooms: [15, 20],
+            zooms: [16.8, 20],
+            wallColor: "#90a4b8",
+            roofColor: "#dce5eb",
             heightFactor: 1,
             opacity: 1,
             zIndex: 10,
           }),
         );
+        m.on("zoomend", () => setZoom(m.getZoom()));
         const mt = new A.MouseTool(m);
         mouse.current = mt;
         m.on("click", (e) => {
@@ -173,6 +184,7 @@ export default function MapScene(props: SceneProps) {
             state.current.onSelect([[e.lnglat.getLng(), e.lnglat.getLat()]]);
             toolRef.current = "navigate";
             setTool("navigate");
+            state.current.onSourceToolChange?.(null);
           }
         });
         mt.on("draw", (e) => {
@@ -188,7 +200,13 @@ export default function MapScene(props: SceneProps) {
           mt.close(true);
           toolRef.current = "navigate";
           setTool("navigate");
-          if (!state.current.disabled) state.current.onSelect(points);
+          m.setStatus({ doubleClickZoom: true });
+          m.setPitch(mapViewRef.current === "flat" ? 0 : 45);
+          m.setRotation(mapViewRef.current === "flat" ? 0 : 35);
+          if (!state.current.disabled) {
+            state.current.onSelect(points);
+            state.current.onSourceToolChange?.(null);
+          }
         });
         setReady(true);
       } catch {
@@ -265,10 +283,19 @@ export default function MapScene(props: SceneProps) {
   }, []);
   useEffect(() => {
     if (ready) {
-      map.current?.setPitch(55);
+      map.current?.setPitch(mapViewRef.current === "flat" ? 0 : 45);
       centerSite();
     }
-  }, [ready, props.mode, props.split, centerSite]);
+  }, [
+    ready,
+    props.mode,
+    props.split,
+    d.longitude,
+    d.latitude,
+    d.length,
+    d.width,
+    centerSite,
+  ]);
   useEffect(() => {
     const A = api.current,
       m = map.current;
@@ -333,6 +360,9 @@ export default function MapScene(props: SceneProps) {
       mouse.current?.close(true);
       toolRef.current = "navigate";
       setTool("navigate");
+      map.current?.setStatus({ doubleClickZoom: true });
+      map.current?.setPitch(mapViewRef.current === "flat" ? 0 : 45);
+      map.current?.setRotation(mapViewRef.current === "flat" ? 0 : 35);
     }
   }, [props.disabled]);
   function search() {
@@ -357,6 +387,14 @@ export default function MapScene(props: SceneProps) {
   }
   function selectTool(next: Tool) {
     mouse.current?.close(true);
+    map.current?.setStatus({ doubleClickZoom: next !== "polygon" });
+    map.current?.setPitch(
+      next === "polygon" || mapViewRef.current === "flat" ? 0 : 45,
+    );
+    map.current?.setRotation(
+      next === "polygon" || mapViewRef.current === "flat" ? 0 : 35,
+    );
+    state.current.onSourceToolChange?.(next === "navigate" ? null : next);
     toolRef.current = next;
     setTool(next);
     const options = {
@@ -365,7 +403,6 @@ export default function MapScene(props: SceneProps) {
       fillOpacity: 0.2,
     };
     if (next === "polygon") mouse.current?.polygon(options);
-    if (next === "rectangle") mouse.current?.rectangle(options);
   }
   return (
     <div className="space-y-3">
@@ -395,7 +432,8 @@ export default function MapScene(props: SceneProps) {
               disabled={props.disabled}
               className="block w-full px-4 py-2 text-left text-sm hover:bg-slate-50"
               onClick={() => {
-                props.onSelect([p.point]);
+                map.current?.setCenter(p.point);
+                map.current?.setZoom(18);
                 setPlaces([]);
               }}
             >
@@ -410,7 +448,6 @@ export default function MapScene(props: SceneProps) {
           [
             ["navigate", "浏览地图"],
             ["point", "点选释放源"],
-            ["rectangle", "框选面源"],
             ["polygon", "多边形面源"],
           ] as const
         ).map(([key, label]) => (
@@ -434,33 +471,53 @@ export default function MapScene(props: SceneProps) {
         </Button>
         <Button
           size="sm"
-          variant="ghost"
-          disabled={!ready}
+          variant={mapView === "flat" ? "default" : "outline"}
+          disabled={!ready || tool !== "navigate"}
           onClick={() => {
-            selectTool("navigate");
-            map.current?.setPitch(60);
-            map.current?.setZoom(18.5);
+            mapViewRef.current = "flat";
+            setMapView("flat");
+            map.current?.setPitch(0);
+            map.current?.setRotation(0);
           }}
         >
-          建筑近景
+          清晰俯视
+        </Button>
+        <Button
+          size="sm"
+          variant={mapView === "perspective" ? "default" : "outline"}
+          disabled={!ready || tool !== "navigate"}
+          onClick={() => {
+            mapViewRef.current = "perspective";
+            setMapView("perspective");
+            map.current?.setPitch(55);
+            map.current?.setRotation(35);
+            map.current?.setZoom(Math.max(17.5, map.current.getZoom()));
+          }}
+        >
+          透视楼块
         </Button>
       </div>
-      <div className="relative overflow-hidden rounded-2xl border border-slate-800">
+      <div className="relative overflow-hidden rounded-2xl border border-slate-200">
         <div ref={host} className="h-[580px] bg-slate-100" />
         <div
           ref={overlay}
           className="pointer-events-none absolute inset-0 overflow-hidden"
         />
-        <div className="pointer-events-none absolute left-3 bottom-8 max-w-[80%] rounded-lg bg-slate-950/80 px-3 py-2 text-xs leading-5 text-slate-200">
+        <div className="pointer-events-none absolute left-3 bottom-8 max-w-[80%] rounded-lg bg-white/95 px-3 py-2 text-xs leading-5 text-slate-700 shadow-sm">
           {tool === "point"
             ? "单击地图设置释放点，标记可拖动。"
-            : tool === "rectangle"
-              ? "按住并拖动，框选释放区域。"
-              : tool === "polygon"
-                ? "依次点击添加顶点，双击结束。"
-                : props.mode === "volume"
-                  ? "土层及污染羽同步展开 · 标注为原始埋深 · 抬升与间距仅用于展示"
-                  : "平面云图：当前土层厚度平均浓度 · 倾斜透视矢量地图 · 点击云图查询浓度"}
+            : tool === "polygon"
+              ? "已切换俯视绘制：依次点击至少3个顶点，双击结束；浏览地图可取消。"
+              : props.mode === "volume"
+                ? "土层及污染羽同步展开 · 标注为原始埋深 · 抬升与间距仅用于展示"
+                : "平面云图：当前土层厚度平均浓度 · 点击云图查询浓度"}
+          {tool === "navigate" && (
+            <span className="block text-slate-500">
+              {zoom < 16.8
+                ? "当前为范围全景，点击透视楼块放大查看建筑。"
+                : "楼块以高德当前区域数据为准，地图不提供地下土层。"}
+            </span>
+          )}
         </div>
         {(error || sceneError) && (
           <p

@@ -26,11 +26,11 @@ import {
 } from "@/lib/groundwater/model";
 const MapView = dynamic(() => import("./map-view"), { ssr: false });
 import {
-  meterScale,
   toLocal,
   toGeographic,
   polygonArea,
   polygonCenter,
+  selectSourceGeometry,
   type Point,
   type MapDomain,
 } from "@/lib/groundwater/geometry";
@@ -110,6 +110,10 @@ export default function GroundwaterWorkspace() {
   >("manual");
   const [grid, setGrid] = useState<"standard" | "fine">("fine");
   const [footprint, setFootprint] = useState<Point[] | undefined>();
+  const [ended, setEnded] = useState(false),
+    [caseNumber, setCaseNumber] = useState(1),
+    [sourceTool, setSourceTool] = useState<"point" | "polygon" | null>(null);
+  const locked = busy || ended;
   const worker = useRef<Worker | null>(null);
   useEffect(() => () => worker.current?.terminate(), []);
   useEffect(() => {
@@ -121,18 +125,29 @@ export default function GroundwaterWorkspace() {
     if (frame === 60) setPlaying(false);
   }, [frame]);
   const pick = useCallback((id: number) => setSelected(id), []);
+  const lastDomain = useRef<MapDomain>({
+    longitude: 108.4,
+    latitude: 30.8,
+    length: 240,
+    width: 160,
+  });
   const domain = useMemo<MapDomain>(() => {
-    const number = (key: string, fallback: number) =>
-      values[key]?.trim() && Number.isFinite(Number(values[key]))
-        ? Number(values[key])
-        : fallback;
+    const number = (key: keyof MapDomain, min: number, max: number) => {
+      const n = Number(values[key]);
+      return values[key]?.trim() && Number.isFinite(n) && n >= min && n <= max
+        ? n
+        : lastDomain.current[key];
+    };
     return {
-      longitude: Math.max(-180, Math.min(180, number("longitude", 108.4))),
-      latitude: Math.max(-85, Math.min(85, number("latitude", 30.8))),
-      length: Math.max(20, Math.min(5000, number("length", 240))),
-      width: Math.max(20, Math.min(5000, number("width", 160))),
+      longitude: number("longitude", -180, 180),
+      latitude: number("latitude", -85, 85),
+      length: number("length", 20, 5000),
+      width: number("width", 20, 5000),
     };
   }, [values]);
+  useEffect(() => {
+    lastDomain.current = domain;
+  }, [domain]);
   const point = useMemo<Point | null>(
     () =>
       values["source.x"]?.trim() &&
@@ -167,7 +182,7 @@ export default function GroundwaterWorkspace() {
   }
   function changeLayers(remove?: number) {
     if (
-      busy ||
+      locked ||
       (remove === undefined && layerCount >= 8) ||
       (remove !== undefined && layerCount <= 1)
     )
@@ -209,7 +224,14 @@ export default function GroundwaterWorkspace() {
       ),
       ...(point
         ? { "source.x": v["source.x"], "source.y": v["source.y"] }
-        : {}),
+        : {
+            "source.x": String(
+              (domain.length * example.source.x) / example.length,
+            ),
+            "source.y": String(
+              (domain.width * example.source.y) / example.width,
+            ),
+          }),
     }));
     setLayerCount(example.layers.length);
     setLayer(0);
@@ -221,59 +243,118 @@ export default function GroundwaterWorkspace() {
   }
 
   function chooseSource(points: Point[]) {
-    if (!points.length || busy) return;
-    if (points.length > 64) {
-      setError("面源顶点不能超过64个，请简化边界。");
-      return;
+    if (locked) return;
+    try {
+      const source = selectSourceGeometry(points, domain);
+      setValues((v) => ({
+        ...v,
+        ...Object.fromEntries(
+          Object.entries(source.domain).map(([k, n]) => [k, String(n)]),
+        ),
+        "source.x": String(source.point[0]),
+        "source.y": String(source.point[1]),
+      }));
+      setFootprint(source.footprint);
+      setSourceTool(null);
+      invalidate();
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "释放源无效，请重新选取。");
     }
-    let nextDomain = domain;
-    let local = points.map((p) => toLocal(p, nextDomain));
+  }
+  function sourceToolChange(tool: "point" | "polygon" | null) {
+    if (locked) return;
+    setSourceTool(tool);
+    if (tool) {
+      setValues((v) => ({ ...v, "source.x": "", "source.y": "" }));
+      setFootprint(undefined);
+      setError("");
+      invalidate();
+    }
+  }
+  function cancelCalculation() {
+    worker.current?.terminate();
+    worker.current = null;
+    setBusy(false);
+    setProgress(0);
+  }
+  function endSimulation() {
+    cancelCalculation();
+    setPlaying(false);
+    setSourceTool(null);
+    setEnded(true);
+  }
+  function newSimulation(reuse: boolean) {
+    cancelCalculation();
+    setValues(
+      reuse
+        ? { ...values, "source.x": "", "source.y": "" }
+        : Object.fromEntries(
+            Object.entries(domain).map(([k, n]) => [k, String(n)]),
+          ),
+    );
+    setFootprint(undefined);
+    setResult(null);
+    setSourceTool(null);
+    setEnded(false);
+    setCaseNumber((n) => n + 1);
+    setFrame(0);
+    setPlaying(false);
+    setDirty(false);
+    setError("");
+    setSelected(null);
+    setView("plan");
+    setLayer(0);
+    setVisible(Array(reuse ? layerCount : 3).fill(true));
+    setSolo(false);
+    setSplit(true);
+    setCut(100);
+    setGap(12);
+    setOpacity(22);
+    setFlow(true);
+    setFlowAnimate(true);
+    setEnhance(true);
+    if (!reuse) {
+      setLayerCount(3);
+      setDataOrigin("manual");
+      setMode("continuous");
+      setGrid("fine");
+    }
+  }
+
+  function editValue(key: string, value: string) {
+    if (locked) return;
+    setDataOrigin((v) => (v === "manual" ? v : "adjusted"));
+    // Keep the selected source at its geographic position when changing the domain.
     if (
-      local.some(
-        ([x, y]) => x < 0 || x >= domain.length || y < 0 || y >= domain.width,
-      )
+      ["length", "width", "longitude", "latitude"].includes(key) &&
+      value.trim() &&
+      Number.isFinite(Number(value))
     ) {
-      const center = polygonCenter(points),
-        scale = meterScale(center[1]);
-      const spanX =
-        (Math.max(...points.map((p) => p[0])) -
-          Math.min(...points.map((p) => p[0]))) *
-        scale[0];
-      const spanY =
-        (Math.max(...points.map((p) => p[1])) -
-          Math.min(...points.map((p) => p[1]))) *
-        scale[1];
-      if (Math.abs(center[1]) > 85 || spanX > 4500 || spanY > 4500) {
-        setError("请选择园区尺度的释放区域（边长小于4.5 km）。");
+      const n = Number(value);
+      const valid =
+        key === "length" || key === "width"
+          ? n >= 20 && n <= 5000
+          : Math.abs(n) <= (key === "latitude" ? 85 : 180);
+      if (valid && point) {
+        const nextDomain = { ...domain, [key]: n };
+        const nextPoint = toLocal(toGeographic(point, domain), nextDomain);
+        setFootprint((p) =>
+          p?.map((a) => toLocal(toGeographic(a, domain), nextDomain)),
+        );
+        setValues((v) => ({
+          ...v,
+          [key]: value,
+          "source.x": String(nextPoint[0]),
+          "source.y": String(nextPoint[1]),
+        }));
+        invalidate();
         return;
       }
-      nextDomain = {
-        longitude: center[0],
-        latitude: center[1],
-        length: Math.max(domain.length, spanX * 1.1, 20),
-        width: Math.max(domain.width, spanY * 1.1, 20),
-      };
-      local = points.map((p) => toLocal(p, nextDomain));
     }
-    const center = points.length === 1 ? local[0] : polygonCenter(local);
-    setValues((v) => ({
-      ...v,
-      ...Object.fromEntries(
-        Object.entries(nextDomain).map(([k, n]) => [k, String(n)]),
-      ),
-      "source.x": String(center[0]),
-      "source.y": String(center[1]),
-    }));
-    setFootprint(points.length === 1 ? undefined : local);
-    setDirty(true);
-    setError("");
-    setPlaying(false);
-  }
-  function editValue(key: string, value: string) {
-    setDataOrigin((v) => (v === "manual" ? v : "adjusted"));
     if ((key === "source.x" || key === "source.y") && footprint) {
       const axis = key === "source.x" ? 0 : 1,
-        previous = Number(values[key]),
+        previous = polygonCenter(footprint)[axis],
         next = Number(value);
       if (value.trim() && Number.isFinite(next) && Number.isFinite(previous))
         setFootprint((p) =>
@@ -298,7 +379,7 @@ export default function GroundwaterWorkspace() {
           step="any"
           value={values[key] ?? ""}
           placeholder="请填写"
-          disabled={busy}
+          disabled={locked}
           onChange={(e) => {
             editValue(key, e.target.value);
           }}
@@ -307,6 +388,15 @@ export default function GroundwaterWorkspace() {
     );
   }
   function run() {
+    if (locked) return;
+    if (sourceTool || !point) {
+      setError(
+        sourceTool
+          ? "请先完成地图选源，或点击浏览地图取消绘制。"
+          : "请先选择释放点或绘制多边形面源。",
+      );
+      return;
+    }
     setError("");
     setPlaying(false);
     let parsed: Scenario;
@@ -342,7 +432,19 @@ export default function GroundwaterWorkspace() {
       if (!validation.success)
         throw new Error(
           validation.error.issues
-            .map((i) => `${i.path.join(".")}：${i.message}`)
+            .map((i) => {
+              const path = i.path.map(String).join(".");
+              const name =
+                fields.find(([k]) => k === path)?.[1] ??
+                (path === "source.footprint"
+                  ? "多边形面源边界"
+                  : path.startsWith("source")
+                    ? "释放源参数"
+                    : path.startsWith("layers")
+                      ? "土层参数"
+                      : path);
+              return `${name}：${i.message}`;
+            })
             .join("；"),
         );
       parsed = validation.data;
@@ -353,11 +455,19 @@ export default function GroundwaterWorkspace() {
     worker.current?.terminate();
     setBusy(true);
     setProgress(0);
-    const w = new Worker(
-      new URL("../../lib/groundwater/simulation.worker.ts", import.meta.url),
-    );
+    let w: Worker;
+    try {
+      w = new Worker(
+        new URL("../../lib/groundwater/simulation.worker.ts", import.meta.url),
+      );
+    } catch {
+      setBusy(false);
+      setError("计算线程启动失败，请重新运行。");
+      return;
+    }
     worker.current = w;
     w.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      if (worker.current !== w) return;
       const m = event.data;
       if (m.type === "progress") setProgress(m.value);
       else {
@@ -379,6 +489,7 @@ export default function GroundwaterWorkspace() {
       }
     };
     w.onerror = () => {
+      if (worker.current !== w) return;
       setError("计算线程启动失败，请重试。");
       setBusy(false);
       w.terminate();
@@ -415,19 +526,59 @@ export default function GroundwaterWorkspace() {
             地图选源、设置土层，先看平面扩散，再展开地下分层。
           </p>
         </div>
-        <span className="rounded-full bg-teal-50 px-4 py-2 text-xs text-teal-800">
-          平面云图 · 土层拆分
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            role="status"
+            className="rounded-full bg-teal-50 px-4 py-2 text-xs text-teal-800"
+          >
+            模拟 {caseNumber} ·{" "}
+            {ended
+              ? "本次已结束"
+              : busy
+                ? "计算中"
+                : displayedResult
+                  ? "计算完成"
+                  : "待设置"}
+          </span>
+          {ended ? (
+            <>
+              <Button size="sm" onClick={() => newSimulation(true)}>
+                沿用参数新建
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => newSimulation(false)}
+              >
+                空白新建
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !result}
+              onClick={endSimulation}
+            >
+              结束本次模拟
+            </Button>
+          )}
+        </div>
       </div>
       <div className="grid xl:grid-cols-[minmax(0,1fr)_370px] gap-6 items-start">
         <Card className="order-2 rounded-2xl border-slate-200/80 shadow-sm xl:max-h-[calc(100vh-6rem)] xl:overflow-y-auto">
           <CardContent className="p-5 space-y-5">
+            {ended && (
+              <p className="rounded-xl bg-slate-100 p-3 text-sm text-slate-700">
+                本次模拟已结束，可查看结果或导出参数。新建模拟会清空释放源和结果；沿用参数可继续调整，空白新建需重新填写。
+              </p>
+            )}
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-semibold">模拟参数</h2>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={busy}
+                disabled={locked || sourceTool !== null}
                 onClick={fillExample}
               >
                 填入演示参数
@@ -451,7 +602,15 @@ export default function GroundwaterWorkspace() {
               </summary>
               <div className="mb-4 rounded-xl bg-orange-50 p-3 text-sm space-y-2">
                 <p className="font-medium text-orange-900">
-                  {footprint ? "区域面源" : point ? "点源" : "尚未选择释放源"}
+                  {sourceTool === "polygon"
+                    ? "正在绘制多边形面源"
+                    : sourceTool === "point"
+                      ? "正在选择释放点"
+                      : footprint
+                        ? "多边形面源"
+                        : point
+                          ? "点源"
+                          : "尚未选择释放源"}
                 </p>
                 {geoPoint && (
                   <p className="text-sm text-slate-600">
@@ -475,10 +634,10 @@ export default function GroundwaterWorkspace() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busy}
+                    disabled={locked}
                     onClick={() => {
                       setFootprint(undefined);
-                      setDirty(true);
+                      invalidate();
                     }}
                   >
                     改为中心点释放
@@ -490,7 +649,7 @@ export default function GroundwaterWorkspace() {
                 <select
                   id="gw-mode"
                   value={mode}
-                  disabled={busy}
+                  disabled={locked}
                   onChange={(e) => {
                     setMode(e.target.value as "pulse" | "continuous");
                     invalidate();
@@ -526,7 +685,7 @@ export default function GroundwaterWorkspace() {
                         id={`source-geo-${axis}`}
                         type="number"
                         step="any"
-                        disabled={busy}
+                        disabled={locked}
                         defaultValue={geoPoint[axis].toFixed(6)}
                         onBlur={(e) => {
                           if (!e.target.value.trim()) return;
@@ -575,7 +734,7 @@ export default function GroundwaterWorkspace() {
                             type="number"
                             step="any"
                             aria-label={`顶点${i + 1}${axis === 0 ? "东向" : "北向"}位置`}
-                            disabled={busy}
+                            disabled={locked}
                             value={Number.isFinite(p[axis]) ? p[axis] : ""}
                             onChange={(e) => {
                               const n = e.target.valueAsNumber;
@@ -606,7 +765,7 @@ export default function GroundwaterWorkspace() {
                 </details>
               )}
               <p className="text-xs text-slate-500 mt-3">
-                位置从研究范围西南角起算；深度向下为正。面源在该深度所在网格层均匀释放，总量按覆盖面积分配。
+                位置从研究范围西南角起算；深度向下为正。多边形面源在所填深度均匀释放，总量按覆盖面积分配。调整研究范围时保留源的地理位置，范围需覆盖整个源。
               </p>
             </details>
             <details open>
@@ -625,7 +784,7 @@ export default function GroundwaterWorkspace() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busy || layerCount >= 8}
+                  disabled={locked || layerCount >= 8}
                   onClick={() => changeLayers()}
                 >
                   <Plus className="size-3.5" />
@@ -671,7 +830,7 @@ export default function GroundwaterWorkspace() {
                     className="mt-3 text-slate-500"
                     size="sm"
                     variant="ghost"
-                    disabled={busy || layerCount <= 1}
+                    disabled={locked || layerCount <= 1}
                     onClick={() => changeLayers(i)}
                   >
                     <Trash2 className="size-3.5" />
@@ -692,7 +851,7 @@ export default function GroundwaterWorkspace() {
               <select
                 id="gw-grid"
                 value={grid}
-                disabled={busy}
+                disabled={locked}
                 onChange={(e) => {
                   setGrid(e.target.value as "standard" | "fine");
                   invalidate();
@@ -712,7 +871,7 @@ export default function GroundwaterWorkspace() {
             <div className="border-t pt-4 space-y-3">
               <Button
                 className="w-full bg-teal-700 hover:bg-teal-800"
-                disabled={busy}
+                disabled={locked || sourceTool !== null || !point}
                 onClick={run}
               >
                 {busy ? (
@@ -720,17 +879,17 @@ export default function GroundwaterWorkspace() {
                 ) : (
                   <Waves className="size-4" />
                 )}
-                {busy ? `计算中 ${Math.round(progress * 100)}%` : "运行模拟"}
+                {busy
+                  ? `计算中 ${Math.round(progress * 100)}%`
+                  : sourceTool
+                    ? "请先完成选源"
+                    : "运行模拟"}
               </Button>
               {busy && (
                 <Button
                   className="w-full"
                   variant="outline"
-                  onClick={() => {
-                    worker.current?.terminate();
-                    worker.current = null;
-                    setBusy(false);
-                  }}
+                  onClick={cancelCalculation}
                 >
                   取消计算
                 </Button>
@@ -759,7 +918,7 @@ export default function GroundwaterWorkspace() {
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">
                     {view === "plan"
-                      ? "倾斜透视矢量地图 · 当前土层厚度平均浓度"
+                      ? "日间矢量地图 · 当前土层厚度平均浓度"
                       : "土体与所属污染羽同步移动"}
                   </p>
                 </div>
@@ -917,6 +1076,7 @@ export default function GroundwaterWorkspace() {
                 </span>
               </div>
               <MapView
+                key={caseNumber}
                 domain={domain}
                 strata={strata}
                 point={point}
@@ -925,7 +1085,7 @@ export default function GroundwaterWorkspace() {
                 split={split}
                 enhance={enhance}
                 flow={flow}
-                flowAnimate={flowAnimate}
+                flowAnimate={flowAnimate && !ended}
                 gap={gap}
                 opacity={opacity}
                 solo={solo}
@@ -939,7 +1099,8 @@ export default function GroundwaterWorkspace() {
                 result={displayedResult}
                 frame={frame}
                 layer={layer}
-                disabled={busy}
+                disabled={locked}
+                onSourceToolChange={sourceToolChange}
                 onSelect={chooseSource}
               />
               {!result && (
@@ -984,6 +1145,7 @@ export default function GroundwaterWorkspace() {
                   <div className="flex items-center gap-3">
                     <Button
                       size="sm"
+                      disabled={ended}
                       onClick={() => {
                         if (frame === 60) setFrame(0);
                         setPlaying(!playing);

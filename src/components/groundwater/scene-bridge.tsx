@@ -1,11 +1,11 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import MapScene, { type SceneProps } from "./map-scene";
+import MapScene, { type SceneProps, type SourceTool } from "./map-scene";
 import type { Point } from "@/lib/groundwater/geometry";
 export default function SceneBridge() {
   const [props, setProps] = useState<Omit<
     SceneProps,
-    "onSelect" | "onPick" | "onLayerSelect"
+    "onSelect" | "onPick" | "onLayerSelect" | "onSourceToolChange"
   > | null>(null);
   useEffect(() => {
     const receive = (e: MessageEvent<unknown>) => {
@@ -18,7 +18,10 @@ export default function SceneBridge() {
         return;
       const m = e.data as {
         type?: string;
-        props?: Omit<SceneProps, "onSelect" | "onPick" | "onLayerSelect">;
+        props?: Omit<
+          SceneProps,
+          "onSelect" | "onPick" | "onLayerSelect" | "onSourceToolChange"
+        >;
       };
       if (m.type === "groundwater-scene-ping")
         parent.postMessage(
@@ -50,10 +53,19 @@ export default function SceneBridge() {
       parent.postMessage({ type: "groundwater-layer", id }, location.origin),
     [],
   );
+  const sourceTool = useCallback(
+    (tool: SourceTool) =>
+      parent.postMessage(
+        { type: "groundwater-source-tool", tool },
+        location.origin,
+      ),
+    [],
+  );
   return props ? (
     <MapScene
       {...props}
       onSelect={select}
+      onSourceToolChange={sourceTool}
       onPick={pick}
       onLayerSelect={layer}
     />
