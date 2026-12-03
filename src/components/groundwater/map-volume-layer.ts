@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { layerFlowPaths } from "@/lib/groundwater/flow";
 import type { CustomCoords, SceneProps } from "./map-scene";
 import { toGeographic, type Point } from "@/lib/groundwater/geometry";
 import { rgb } from "@/lib/groundwater/model";
@@ -94,13 +95,22 @@ export function attachGroundwaterScene(
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setClearColor(0, 0);
+  renderer.localClippingEnabled = true;
   host.appendChild(renderer.domElement);
   const scene = new THREE.Scene(),
     camera = new THREE.PerspectiveCamera();
   const depths = layerDepths(initial.strata),
     total = depths.at(-1)?.bottom ?? 0;
   const layers = depths.map((l, i) => {
+    const flowGroup = new THREE.Group();
+    const paths: Array<{
+      curve: THREE.CatmullRomCurve3;
+      arrows: THREE.Mesh<THREE.ConeGeometry, THREE.MeshBasicMaterial>[];
+      speed: number;
+    }> = [];
+    const clipPlane = new THREE.Plane(new THREE.Vector3(0, -ySign, 0), 0);
     const group = new THREE.Group();
+    group.add(flowGroup);
     scene.add(group);
     const box = new THREE.Mesh(
       new THREE.BoxGeometry(width, height, Math.max(0.01, l.thickness)),
@@ -176,6 +186,9 @@ export function attachGroundwaterScene(
     host.appendChild(label);
     return {
       group,
+      flowGroup,
+      paths,
+      clipPlane,
       box,
       edges,
       plane,
@@ -190,6 +203,96 @@ export function attachGroundwaterScene(
     };
   });
   const labelPoint = new THREE.Vector3();
+  let flowKey = "",
+    flowPhase = 0,
+    lastAnimation = performance.now(),
+    lastPaint = 0,
+    maxFlowSpeed = 1;
+  function clearFlow() {
+    layers.forEach((l) => {
+      l.flowGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
+          o.geometry.dispose();
+          const ms = Array.isArray(o.material) ? o.material : [o.material];
+          ms.forEach((m) => m.dispose());
+        }
+      });
+      l.flowGroup.clear();
+      l.paths.length = 0;
+    });
+  }
+  function rebuildFlow() {
+    const r = state.result;
+    if (!r) return;
+    const key = JSON.stringify(r.scenario);
+    if (key === flowKey) return;
+    flowKey = key;
+    clearFlow();
+    const data = layers.map((_, i) => layerFlowPaths(r, i));
+    maxFlowSpeed = Math.max(1e-9, ...data.flat().map((p) => p.speed));
+    data.forEach((paths, i) =>
+      paths.forEach((p) => {
+        const l = layers[i];
+        const points = p.points.map(
+          ([x, y]) =>
+            new THREE.Vector3(
+              corners[0][0] + (xSign * width * x) / d.length,
+              corners[0][1] + (ySign * height * y) / d.width,
+              0.65,
+            ),
+        );
+        const curve = new THREE.CatmullRomCurve3(points);
+        const trail = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(points),
+          new THREE.LineBasicMaterial({
+            color: 0x147d9b,
+            transparent: true,
+            opacity: 0.38,
+            depthWrite: false,
+            depthTest: false,
+            clippingPlanes: [l.clipPlane],
+          }),
+        );
+        trail.renderOrder = 8;
+        l.flowGroup.add(trail);
+        const arrows = [0, 1].map(() => {
+          const length = Math.min(width, height) * 0.035;
+          const arrow = new THREE.Mesh(
+            new THREE.ConeGeometry(length * 0.25, length, 8),
+            new THREE.MeshBasicMaterial({
+              color: 0x007b99,
+              depthWrite: false,
+              depthTest: false,
+              clippingPlanes: [l.clipPlane],
+            }),
+          );
+          arrow.renderOrder = 9;
+          l.flowGroup.add(arrow);
+          return arrow;
+        });
+        l.paths.push({ curve, arrows, speed: p.speed });
+      }),
+    );
+  }
+  const arrowUp = new THREE.Vector3(0, 1, 0);
+  function moveArrows() {
+    layers.forEach((l) => {
+      if (!l.flowGroup.visible || !l.group.visible) return;
+      l.paths.forEach((p, i) =>
+        p.arrows.forEach((a, j) => {
+          const phase =
+            (flowPhase * 0.1 * (p.speed / maxFlowSpeed) + j * 0.5 + i * 0.11) %
+            1;
+          a.position.copy(p.curve.getPointAt(phase));
+          a.quaternion.setFromUnitVectors(
+            arrowUp,
+            p.curve.getTangentAt(phase).normalize(),
+          );
+        }),
+      );
+    });
+  }
+
   function render() {
     if (disposed) return;
     coords!.setCenter(origin);
@@ -224,10 +327,19 @@ export function attachGroundwaterScene(
       l.label.style.top = `${(-labelPoint.y * 0.5 + 0.5) * host.clientHeight}px`;
       l.label.style.transform = "translate(-100%, -50%)";
     });
+    moveArrows();
     renderer.render(scene, camera);
   }
-  function animate() {
+  function animate(now: number) {
     animation = 0;
+    const dt = Math.min(0.1, Math.max(0, (now - lastAnimation) / 1000));
+    lastAnimation = now;
+    if (state.flow && state.flowAnimate) flowPhase += dt;
+    if (now - lastPaint < 33) {
+      animation = requestAnimationFrame(animate);
+      return;
+    }
+    lastPaint = now;
     let moving = false;
     layers.forEach((l) => {
       const diff = l.target - l.group.position.z;
@@ -237,10 +349,18 @@ export function attachGroundwaterScene(
       } else l.group.position.z = l.target;
     });
     render();
-    if (moving) animation = requestAnimationFrame(animate);
+    if (
+      moving ||
+      (state.result &&
+        state.flow &&
+        state.flowAnimate &&
+        layers.some((l) => l.group.visible && l.paths.length))
+    )
+      animation = requestAnimationFrame(animate);
   }
   function update(next: SceneProps) {
     state = next;
+    rebuildFlow();
     const r = next.result,
       frame = next.frame,
       isVolume = next.mode === "volume",
@@ -249,6 +369,8 @@ export function attachGroundwaterScene(
       const active =
         (next.visible[i] ?? true) && (!next.solo || i === next.layer);
       l.group.visible = isVolume ? active : i === next.layer;
+      l.flowGroup.visible = next.flow && !!r;
+      l.clipPlane.constant = ySign * corners[0][1] + height * cut;
       l.box.visible = l.edges.visible = isVolume;
       l.box.material.opacity =
         (next.opacity / 100) * (i === next.layer ? 1 : 0.65);

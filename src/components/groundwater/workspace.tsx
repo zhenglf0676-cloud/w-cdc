@@ -101,6 +101,8 @@ export default function GroundwaterWorkspace() {
     [opacity, setOpacity] = useState(22),
     [solo, setSolo] = useState(false),
     [selected, setSelected] = useState<number | null>(null);
+  const [flow, setFlow] = useState(true),
+    [flowAnimate, setFlowAnimate] = useState(true);
   const [enhance, setEnhance] = useState(true);
   const [layerCount, setLayerCount] = useState(3);
   const [dataOrigin, setDataOrigin] = useState<
@@ -757,7 +759,7 @@ export default function GroundwaterWorkspace() {
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">
                     {view === "plan"
-                      ? "当前土层厚度平均浓度"
+                      ? "倾斜透视矢量地图 · 当前土层厚度平均浓度"
                       : "土体与所属污染羽同步移动"}
                   </p>
                 </div>
@@ -892,6 +894,28 @@ export default function GroundwaterWorkspace() {
                   </label>
                 </div>
               )}
+              <div className="flex flex-wrap items-center gap-4 rounded-xl bg-sky-50/60 px-3 py-2 text-sm">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={flow}
+                    onChange={(e) => setFlow(e.target.checked)}
+                  />
+                  水流方向箭头
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    disabled={!flow}
+                    checked={flowAnimate}
+                    onChange={(e) => setFlowAnimate(e.target.checked)}
+                  />
+                  流线动画
+                </label>
+                <span className="text-xs text-slate-500">
+                  各层水平投影流向 · 动画速度为展示倍率，非实时迁移速度
+                </span>
+              </div>
               <MapView
                 domain={domain}
                 strata={strata}
@@ -900,6 +924,8 @@ export default function GroundwaterWorkspace() {
                 mode={view}
                 split={split}
                 enhance={enhance}
+                flow={flow}
+                flowAnimate={flowAnimate}
                 gap={gap}
                 opacity={opacity}
                 solo={solo}

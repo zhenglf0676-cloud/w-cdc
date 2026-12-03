@@ -87,6 +87,8 @@ export interface SceneProps {
   mode: "plan" | "volume";
   split: boolean;
   enhance: boolean;
+  flow: boolean;
+  flowAnimate: boolean;
   gap: number;
   opacity: number;
   solo: boolean;
@@ -142,8 +144,8 @@ export default function MapScene(props: SceneProps) {
           zooms: [3, 20],
           viewMode: "3D",
           terrain: false,
-          pitch: 0,
-          rotation: 0,
+          pitch: 55,
+          rotation: 35,
           mapStyle: "amap://styles/whitesmoke",
           showLabel: true,
           resizeEnable: true,
@@ -250,7 +252,7 @@ export default function MapScene(props: SceneProps) {
   }, []);
   useEffect(() => {
     if (ready) {
-      map.current?.setPitch(props.mode === "volume" ? 55 : 0);
+      map.current?.setPitch(55);
       centerSite();
     }
   }, [ready, props.mode, props.split, centerSite]);
@@ -433,7 +435,7 @@ export default function MapScene(props: SceneProps) {
                 ? "依次点击添加顶点，双击结束。"
                 : props.mode === "volume"
                   ? "土层及污染羽同步展开 · 标注为原始埋深 · 抬升与间距仅用于展示"
-                  : "平面云图：当前土层厚度平均浓度 · 点击云图查询浓度"}
+                  : "平面云图：当前土层厚度平均浓度 · 倾斜透视矢量地图 · 点击云图查询浓度"}
         </div>
         {(error || sceneError) && (
           <p
