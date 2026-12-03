@@ -86,3 +86,33 @@ test("enhanced color scale preserves numeric labels and does not alter concentra
       concentrationFraction(0.01, 10, false),
   );
 });
+
+test("flow arrows follow the solved gradient, reverse correctly, and disappear at zero flow", async () => {
+  const { layerFlowPaths } = await import("../src/lib/groundwater/flow");
+  for (const sign of [1, -1, 0]) {
+    const s = structuredClone(example);
+    s.days = 1;
+    s.layers = s.layers.map((l) => ({
+      ...l,
+      kh: 5,
+      kv: 0.5,
+      porosity: 0.28,
+      headLeft: 30,
+      headRight: 30 - sign * 3,
+    }));
+    const r = simulate(s),
+      paths = layerFlowPaths(r, 0);
+    assert.ok(r.velocities.every(Number.isFinite));
+    if (!sign) {
+      assert.equal(paths.length, 0);
+      continue;
+    }
+    assert.ok(paths.length > 0);
+    for (const p of paths) {
+      assert.ok(sign * (p.points.at(-1)![0] - p.points[0][0]) > 0);
+      for (const [x, y] of p.points)
+        assert.ok(x >= 0 && x <= s.length && y >= 0 && y <= s.width);
+    }
+    assert.ok(Math.abs(r.velocities[0] - (sign * 5 * 3) / 240 / 0.28) < 1e-6);
+  }
+});
