@@ -5,7 +5,6 @@ import { toGeographic, type Point } from "@/lib/groundwater/geometry";
 import { rgb } from "@/lib/groundwater/model";
 import {
   concentrationFraction,
-  cellAt,
   displayLayerTop,
   interpolatePlane,
   layerDepths,
@@ -203,6 +202,13 @@ export function attachGroundwaterScene(
     };
   });
   const labelPoint = new THREE.Vector3();
+  const observationLabel = document.createElement("div");
+  observationLabel.className =
+    "absolute pointer-events-none rounded-full border-2 border-white bg-sky-600 px-2.5 py-1 text-xs font-bold text-white shadow-lg";
+  observationLabel.textContent = "M1";
+  observationLabel.setAttribute("aria-label", "虚拟观测点M1");
+  observationLabel.style.display = "none";
+  host.appendChild(observationLabel);
   let flowKey = "",
     flowPhase = 0,
     lastAnimation = performance.now(),
@@ -327,6 +333,33 @@ export function attachGroundwaterScene(
       l.label.style.top = `${(-labelPoint.y * 0.5 + 0.5) * host.clientHeight}px`;
       l.label.style.transform = "translate(-100%, -50%)";
     });
+    const observation = state.observation;
+    let showObservation = false;
+    if (observation && state.result) {
+      const found = depths.findIndex((l) => observation.depth < l.bottom);
+      const index = found < 0 ? depths.length - 1 : found;
+      const l = layers[index];
+      const xy = coords!.lngLatsToCoords([
+        toGeographic([observation.x, observation.y], d),
+      ])[0];
+      const elevation =
+        state.mode === "volume"
+          ? l.group.position.z - (observation.depth - depths[index].top)
+          : 0.2;
+      labelPoint.set(xy[0], xy[1], elevation).project(camera);
+      showObservation =
+        labelPoint.z > -1 &&
+        labelPoint.z < 1 &&
+        Math.abs(labelPoint.x) < 0.98 &&
+        Math.abs(labelPoint.y) < 0.98 &&
+        (state.mode === "plan" ||
+          (l.group.visible && observation.y <= (d.width * state.cut) / 100));
+      observationLabel.style.left = `${(labelPoint.x * 0.5 + 0.5) * host.clientWidth}px`;
+      observationLabel.style.top = `${(-labelPoint.y * 0.5 + 0.5) * host.clientHeight}px`;
+      observationLabel.style.transform = "translate(-50%, -100%)";
+      observationLabel.textContent = `M1 · ${Number(observation.depth.toFixed(2))} m`;
+    }
+    observationLabel.style.display = showObservation ? "block" : "none";
     moveArrows();
     renderer.render(scene, camera);
   }
@@ -505,15 +538,25 @@ export function attachGroundwaterScene(
       state.mode === "volume"
         ? (l.group.position.z - hit.point.z) / depths[l.index].thickness
         : 0.5;
-    state.onPick?.(
-      cellAt(
-        state.result,
-        l.index,
-        (hit.point.x - corners[0][0]) / (xSign * width),
-        (hit.point.y - corners[0][1]) / (ySign * height),
-        depth,
+    state.onPick?.({
+      x: Math.max(
+        0,
+        Math.min(
+          d.length,
+          ((hit.point.x - corners[0][0]) / (xSign * width)) * d.length,
+        ),
       ),
-    );
+      y: Math.max(
+        0,
+        Math.min(
+          d.width,
+          ((hit.point.y - corners[0][1]) / (ySign * height)) * d.width,
+        ),
+      ),
+      depth:
+        depths[l.index].top +
+        Math.max(0, Math.min(1, depth)) * depths[l.index].thickness,
+    });
   };
   host.parentElement?.addEventListener("pointerdown", down);
   host.parentElement?.addEventListener("pointerup", pick);
@@ -540,6 +583,7 @@ export function attachGroundwaterScene(
           ms.forEach((m) => m.dispose());
         }
       });
+      observationLabel.remove();
       renderer.dispose();
       renderer.domElement.remove();
     },

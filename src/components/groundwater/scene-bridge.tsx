@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import MapScene, { type SceneProps, type SourceTool } from "./map-scene";
+import type { ObservationPoint } from "@/lib/groundwater/observation";
 import type { Point } from "@/lib/groundwater/geometry";
 export default function SceneBridge() {
   const [props, setProps] = useState<Omit<
@@ -44,8 +45,11 @@ export default function SceneBridge() {
     [],
   );
   const pick = useCallback(
-    (id: number) =>
-      parent.postMessage({ type: "groundwater-cell", id }, location.origin),
+    (observation: ObservationPoint) =>
+      parent.postMessage(
+        { type: "groundwater-observation", observation },
+        location.origin,
+      ),
     [],
   );
   const layer = useCallback(

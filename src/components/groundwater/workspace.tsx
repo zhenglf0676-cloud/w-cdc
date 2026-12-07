@@ -12,6 +12,7 @@ import {
   Plus,
   Trash2,
   Map as MapIcon,
+  MapPin,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,9 +38,13 @@ import {
 import {
   concentrationTick,
   layerDepths,
-  layerMean,
   soilColors,
 } from "@/lib/groundwater/display";
+import ObservationHistory from "./observation-history";
+import {
+  isObservationPoint,
+  type ObservationPoint,
+} from "@/lib/groundwater/observation";
 type FlatValues = Record<string, string>;
 const fields = [
   ["length", "范围东西长（m）"],
@@ -99,8 +104,18 @@ export default function GroundwaterWorkspace() {
     [split, setSplit] = useState(true),
     [gap, setGap] = useState(12),
     [opacity, setOpacity] = useState(22),
-    [solo, setSolo] = useState(false),
-    [selected, setSelected] = useState<number | null>(null);
+    [solo, setSolo] = useState(false);
+  const [observation, setObservation] = useState<ObservationPoint | null>(null);
+  const [observationPicking, setObservationPicking] = useState(false);
+  const historyCard = useRef<HTMLDivElement>(null);
+  const observationX = observation?.x,
+    observationY = observation?.y;
+  useEffect(() => {
+    historyCard.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  }, [observationX, observationY]);
   const [flow, setFlow] = useState(true),
     [flowAnimate, setFlowAnimate] = useState(true);
   const [enhance, setEnhance] = useState(true);
@@ -124,7 +139,6 @@ export default function GroundwaterWorkspace() {
   useEffect(() => {
     if (frame === 60) setPlaying(false);
   }, [frame]);
-  const pick = useCallback((id: number) => setSelected(id), []);
   const lastDomain = useRef<MapDomain>({
     longitude: 108.4,
     latitude: 30.8,
@@ -175,10 +189,26 @@ export default function GroundwaterWorkspace() {
     (l) => Number.isFinite(l.thickness) && l.thickness > 0,
   );
   const displayedResult = dirty ? null : result;
+  const pick = useCallback(
+    (p: ObservationPoint) => {
+      if (
+        !displayedResult ||
+        busy ||
+        !observationPicking ||
+        !isObservationPoint(p, displayedResult)
+      )
+        return;
+      setObservation(p);
+      setObservationPicking(false);
+      setPlaying(false);
+    },
+    [displayedResult, busy, observationPicking],
+  );
   function invalidate() {
     setDirty(true);
     setPlaying(false);
-    setSelected(null);
+    setObservation(null);
+    setObservationPicking(false);
   }
   function changeLayers(remove?: number) {
     if (
@@ -282,6 +312,7 @@ export default function GroundwaterWorkspace() {
     cancelCalculation();
     setPlaying(false);
     setSourceTool(null);
+    setObservationPicking(false);
     setEnded(true);
   }
   function newSimulation(reuse: boolean) {
@@ -302,7 +333,8 @@ export default function GroundwaterWorkspace() {
     setPlaying(false);
     setDirty(false);
     setError("");
-    setSelected(null);
+    setObservation(null);
+    setObservationPicking(false);
     setView("plan");
     setLayer(0);
     setVisible(Array(reuse ? layerCount : 3).fill(true));
@@ -399,6 +431,7 @@ export default function GroundwaterWorkspace() {
     }
     setError("");
     setPlaying(false);
+    setObservationPicking(false);
     let parsed: Scenario;
     try {
       const num = (key: string) => {
@@ -476,7 +509,8 @@ export default function GroundwaterWorkspace() {
         else {
           setResult(m.result);
           setFrame(0);
-          setSelected(null);
+          setObservation(null);
+          setObservationPicking(false);
           setVisible(m.result.scenario.layers.map(() => true));
           setLayer((v) => Math.min(v, m.result.scenario.layers.length - 1));
           setSolo(false);
@@ -510,8 +544,7 @@ export default function GroundwaterWorkspace() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  const snapshot = result?.frames[frame],
-    cell = selected !== null ? result?.cells[selected] : null;
+  const snapshot = result?.frames[frame];
   return (
     <main className="p-4 md:p-7 space-y-6 max-w-[1800px] mx-auto">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -754,8 +787,7 @@ export default function GroundwaterWorkspace() {
                                   "source.y": String(center[1]),
                                 }));
                               }
-                              setDirty(true);
-                              setPlaying(false);
+                              invalidate();
                             }}
                           />
                         ))}
@@ -961,7 +993,6 @@ export default function GroundwaterWorkspace() {
                     aria-pressed={layer === i}
                     onClick={() => {
                       setLayer(i);
-                      setSelected(null);
                     }}
                     className={`rounded-xl border px-3 py-2 text-left text-sm transition-colors ${layer === i ? "border-teal-500 bg-teal-50 text-teal-900" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
                   >
@@ -1075,6 +1106,33 @@ export default function GroundwaterWorkspace() {
                   各层水平投影流向 · 动画速度为展示倍率，非实时迁移速度
                 </span>
               </div>
+              {displayedResult && (
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-sky-100 bg-white px-3 py-2">
+                  <Button
+                    size="sm"
+                    variant={observationPicking ? "default" : "outline"}
+                    disabled={busy}
+                    onClick={() => {
+                      setObservationPicking((v) => !v);
+                      setPlaying(false);
+                    }}
+                  >
+                    <MapPin className="size-4" />
+                    {observationPicking
+                      ? "取消选点"
+                      : observation
+                        ? "重新选点"
+                        : "选取观测点"}
+                  </Button>
+                  <p role="status" className="text-xs text-slate-500">
+                    {observationPicking
+                      ? "单击地图范围或展开的土层，选取蓝色观测点M1。释放源保持不变。"
+                      : observation
+                        ? "蓝色M1为固定观测点，浓度曲线显示在下方。"
+                        : "选一个位置，即可查看该点在整个模拟时段的浓度变化。"}
+                  </p>
+                </div>
+              )}
               <MapView
                 key={caseNumber}
                 domain={domain}
@@ -1091,10 +1149,13 @@ export default function GroundwaterWorkspace() {
                 solo={solo}
                 cut={view === "volume" ? cut : 100}
                 visible={visible}
+                observation={displayedResult ? observation : null}
+                observationPicking={
+                  !!displayedResult && observationPicking && !busy
+                }
                 onPick={pick}
                 onLayerSelect={(i) => {
                   setLayer(i);
-                  setSelected(null);
                 }}
                 result={displayedResult}
                 frame={frame}
@@ -1188,6 +1249,23 @@ export default function GroundwaterWorkspace() {
                   </div>
                 </>
               ) : null}
+              {displayedResult && observation && (
+                <div ref={historyCard}>
+                  <ObservationHistory
+                    key={`${observation.x}-${observation.y}`}
+                    result={displayedResult}
+                    point={observation}
+                    frame={frame}
+                    onDepth={(depth) =>
+                      setObservation((p) => (p ? { ...p, depth } : null))
+                    }
+                    onFrame={(next) => {
+                      setPlaying(false);
+                      setFrame(next);
+                    }}
+                  />
+                </div>
+              )}
             </CardContent>
           </Card>
           {displayedResult && snapshot && (
@@ -1213,34 +1291,6 @@ export default function GroundwaterWorkspace() {
                 </Card>
               ))}
             </div>
-          )}
-          {!dirty && cell && snapshot && selected !== null && (
-            <Card>
-              <CardContent className="p-5 text-sm space-y-2">
-                <h3 className="font-semibold">
-                  浓度查询 · {result?.scenario.layers[cell.layer].name}
-                </h3>
-                <p>
-                  位置：东向 {cell.x.toFixed(1)} m，北向 {cell.y.toFixed(1)}{" "}
-                  m，深度 {cell.depth.toFixed(1)} m
-                </p>
-                <p className="text-teal-700 font-semibold">
-                  {snapshot.concentration[selected].toPrecision(4)} mg/L
-                </p>
-                {result && (
-                  <p className="text-sm text-slate-600">
-                    本层厚度平均浓度：
-                    {layerMean(result, frame, cell.layer)[
-                      Math.floor(selected % (result.nx * result.ny))
-                    ].toPrecision(4)}{" "}
-                    mg/L
-                  </p>
-                )}
-                <p className="text-xs text-slate-500">
-                  单元浓度为计算原值。平面云图显示土层厚度平均浓度，平滑插值仅用于展示。
-                </p>
-              </CardContent>
-            </Card>
           )}
           <details className="rounded-xl border bg-white p-4 text-sm text-slate-600">
             <summary className="cursor-pointer font-medium">

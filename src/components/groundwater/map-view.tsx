@@ -1,6 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { SceneProps, SourceTool } from "./map-scene";
+import {
+  isObservationPoint,
+  type ObservationPoint,
+} from "@/lib/groundwater/observation";
 import type { Point } from "@/lib/groundwater/geometry";
 export default function MapView(props: SceneProps) {
   const frame = useRef<HTMLIFrameElement>(null),
@@ -24,12 +28,15 @@ export default function MapView(props: SceneProps) {
         points?: Point[];
         id?: number;
         tool?: SourceTool;
+        observation?: ObservationPoint;
       };
       if (m.type === "groundwater-scene-ready") {
         setConnected(true);
         setGeneration((n) => n + 1);
       } else if (
         m.type === "groundwater-source" &&
+        !current.current.disabled &&
+        !current.current.observationPicking &&
         Array.isArray(m.points) &&
         m.points.length <= 64 &&
         m.points.every(
@@ -42,8 +49,13 @@ export default function MapView(props: SceneProps) {
         (m.tool === null || m.tool === "point" || m.tool === "polygon")
       )
         current.current.onSourceToolChange?.(m.tool);
-      else if (m.type === "groundwater-cell" && Number.isInteger(m.id))
-        current.current.onPick?.(m.id!);
+      else if (
+        m.type === "groundwater-observation" &&
+        current.current.result &&
+        current.current.observationPicking &&
+        isObservationPoint(m.observation, current.current.result)
+      )
+        current.current.onPick?.(m.observation);
       else if (
         m.type === "groundwater-layer" &&
         Number.isInteger(m.id) &&

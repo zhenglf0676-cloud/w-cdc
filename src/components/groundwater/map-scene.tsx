@@ -11,6 +11,7 @@ import {
 } from "@/lib/groundwater/geometry";
 import type { Stratum } from "@/lib/groundwater/display";
 import type { attachGroundwaterScene } from "./map-volume-layer";
+import type { ObservationPoint } from "@/lib/groundwater/observation";
 interface LngLat {
   getLng: () => number;
   getLat: () => number;
@@ -99,9 +100,11 @@ export interface SceneProps {
   cut: number;
   visible: boolean[];
   canPick?: boolean;
+  observation?: ObservationPoint | null;
+  observationPicking?: boolean;
   onSelect: (points: Point[]) => void;
   onSourceToolChange?: (tool: SourceTool) => void;
-  onPick?: (id: number) => void;
+  onPick?: (point: ObservationPoint) => void;
   onLayerSelect?: (id: number) => void;
 }
 export default function MapScene(props: SceneProps) {
@@ -237,7 +240,12 @@ export default function MapScene(props: SceneProps) {
         controller.current = attachGroundwaterScene(
           overlay.current,
           map.current,
-          { ...state.current, canPick: toolRef.current === "navigate" },
+          {
+            ...state.current,
+            canPick:
+              toolRef.current === "navigate" &&
+              !!state.current.observationPicking,
+          },
         );
         setSceneError("");
       })
@@ -254,7 +262,7 @@ export default function MapScene(props: SceneProps) {
   useEffect(() => {
     controller.current?.update({
       ...props,
-      canPick: tool === "navigate" && !props.disabled,
+      canPick: tool === "navigate" && !!props.observationPicking,
     });
   }, [props, tool]);
   useEffect(() => {
@@ -300,7 +308,13 @@ export default function MapScene(props: SceneProps) {
     const A = api.current,
       m = map.current;
     if (!ready || !A || !m) return;
-    const { domain: d, point, footprint, disabled } = state.current;
+    const {
+      domain: d,
+      point,
+      footprint,
+      disabled,
+      observationPicking,
+    } = state.current;
     geometry.current.forEach((o) => m.remove(o));
     geometry.current = [];
     const outline = new A.Polygon({
@@ -335,12 +349,15 @@ export default function MapScene(props: SceneProps) {
     if (!footprint?.length && point?.every(Number.isFinite)) {
       const marker = new A.Marker({
         position: toGeographic(point, d),
-        title: "释放点",
-        draggable: !disabled && !footprint,
+        title: "释放源（橙色）",
+        anchor: "center",
+        content:
+          '<div class="size-7 rounded-full border-2 border-white bg-orange-500 text-center text-xs font-bold leading-6 text-white shadow-md">源</div>',
+        draggable: !disabled && !footprint && !observationPicking,
         zIndex: 80,
       });
       marker.on("dragend", (e) => {
-        if (!state.current.disabled)
+        if (!state.current.disabled && !state.current.observationPicking)
           state.current.onSelect([[e.lnglat.getLng(), e.lnglat.getLat()]]);
       });
       m.add(marker);
@@ -354,6 +371,7 @@ export default function MapScene(props: SceneProps) {
     d.width,
     sourceKey,
     props.disabled,
+    props.observationPicking,
   ]);
   useEffect(() => {
     if (props.disabled) {
@@ -418,7 +436,7 @@ export default function MapScene(props: SceneProps) {
         />
         <Button
           variant="outline"
-          disabled={!ready || props.disabled}
+          disabled={!ready || props.disabled || props.observationPicking}
           onClick={search}
         >
           搜索定位
@@ -455,7 +473,7 @@ export default function MapScene(props: SceneProps) {
             key={key}
             size="sm"
             variant={tool === key ? "default" : "outline"}
-            disabled={!ready || props.disabled}
+            disabled={!ready || props.disabled || props.observationPicking}
             onClick={() => selectTool(key)}
           >
             {label}
@@ -504,13 +522,15 @@ export default function MapScene(props: SceneProps) {
           className="pointer-events-none absolute inset-0 overflow-hidden"
         />
         <div className="pointer-events-none absolute left-3 bottom-8 max-w-[80%] rounded-lg bg-white/95 px-3 py-2 text-xs leading-5 text-slate-700 shadow-sm">
-          {tool === "point"
-            ? "单击地图设置释放点，标记可拖动。"
-            : tool === "polygon"
-              ? "已切换俯视绘制：依次点击至少3个顶点，双击结束；浏览地图可取消。"
-              : props.mode === "volume"
-                ? "土层及污染羽同步展开 · 标注为原始埋深 · 抬升与间距仅用于展示"
-                : "平面云图：当前土层厚度平均浓度 · 点击云图查询浓度"}
+          {props.observationPicking
+            ? "单击计算范围或可见土层选取观测点M1；拖动仍可浏览地图。"
+            : tool === "point"
+              ? "单击地图设置释放点，标记可拖动。"
+              : tool === "polygon"
+                ? "已切换俯视绘制：依次点击至少3个顶点，双击结束；浏览地图可取消。"
+                : props.mode === "volume"
+                  ? "土层及污染羽同步展开 · 标注为原始埋深 · 抬升与间距仅用于展示"
+                  : "平面云图：当前土层厚度平均浓度 · 选取观测点可查看浓度曲线"}
           {tool === "navigate" && (
             <span className="block text-slate-500">
               {zoom < 16.8
