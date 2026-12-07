@@ -514,7 +514,7 @@ export function attachGroundwaterScene(
       !state.result ||
       !state.canPick ||
       Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 4 ||
-      (e.target as HTMLElement).closest("button")
+      (e.target as HTMLElement).closest("button, a, input, select, textarea")
     )
       return;
     const rect = host.getBoundingClientRect();
@@ -558,8 +558,9 @@ export function attachGroundwaterScene(
         Math.max(0, Math.min(1, depth)) * depths[l.index].thickness,
     });
   };
-  host.parentElement?.addEventListener("pointerdown", down);
-  host.parentElement?.addEventListener("pointerup", pick);
+  // Capture before map plugins consume pointer events; selection never stops map navigation.
+  host.parentElement?.addEventListener("pointerdown", down, true);
+  host.parentElement?.addEventListener("pointerup", pick, true);
   update(initial);
   resize();
   return {
@@ -569,8 +570,8 @@ export function attachGroundwaterScene(
       cancelAnimationFrame(animation);
       observer.disconnect();
       events.forEach((e) => map.off?.(e, render));
-      host.parentElement?.removeEventListener("pointerdown", down);
-      host.parentElement?.removeEventListener("pointerup", pick);
+      host.parentElement?.removeEventListener("pointerdown", down, true);
+      host.parentElement?.removeEventListener("pointerup", pick, true);
       layers.forEach((l) => {
         l.texture.dispose();
         l.volumeTexture.dispose();
