@@ -295,3 +295,6 @@ export function LocationPicker({ value, onChange, confirmed, onConfirm }: Locati
     </div>
   );
 }
+
+// Share the existing JS API configuration without copying credentials into new modules.
+export function getExistingAMapConfig() { return { key: AMAP_KEY, securityCode: AMAP_SECURITY_KEY }; }
