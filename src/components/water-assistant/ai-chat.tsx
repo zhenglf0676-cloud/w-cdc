@@ -1,4 +1,5 @@
 'use client';
+import type { SimulationContext } from '@/lib/groundwater/report';
 import { useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Droplets, FileSpreadsheet, ImageIcon, Loader2, Paperclip, Send, X } from 'lucide-react';
 import Image from 'next/image';
@@ -17,7 +18,7 @@ import { readAssistantStream, type AssistantResult, type ProgressStep } from '@/
 import type { AgentPlan } from '@/lib/water-assistant/workflow';
 
 const MAX_ASSISTANT_IMAGE_BYTES = 2 * 1024 * 1024;
-type Message = { role: 'user' | 'assistant'; content: string; imageName?: string; imageObservation?: string; downloadEvidence?: unknown[]; evidence?: unknown[]; sources?: KnowledgeSource[]; toolTrace?: unknown; progress?: ProgressStep[]; plan?: AgentPlan; outcome?: AssistantResult['outcome'] };
+type Message = { simulationId?: string; role: 'user' | 'assistant'; content: string; imageName?: string; imageObservation?: string; downloadEvidence?: unknown[]; evidence?: unknown[]; sources?: KnowledgeSource[]; toolTrace?: unknown; progress?: ProgressStep[]; plan?: AgentPlan; outcome?: AssistantResult['outcome'] };
 type ImportPreview = { success: boolean; count: number; errorCount: number; errors: string[]; warnings: string[]; approvedOutlets: string[]; approvedPollutants: string[]; sample: { outlet: string; time: string; pollutant: string; value: number; unit: string; threshold: number }[] };
 
 function ProgressList({ steps }: { steps: ProgressStep[] }) {
@@ -50,7 +51,7 @@ function PlanList({ plan, progress, finished = false, outcome }: { plan: AgentPl
   </div>;
 }
 
-export function AiChat({ userId, scope, canImport }: { userId: string; scope: string; canImport: boolean }) {
+export function AiChat({ userId, scope, canImport, simulation, onClearSimulation }: { userId: string; scope: string; canImport: boolean; simulation?: SimulationContext; onClearSimulation?: () => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
@@ -75,6 +76,9 @@ export function AiChat({ userId, scope, canImport }: { userId: string; scope: st
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState('');
   const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    pending.current?.abort(); setBusy(false); setError(''); setProgress([]); setPlan(null);
+  }, [simulation?.id]);
   useEffect(() => {
     setMessages([]); setError(''); setLoginRequired(false); setBusy(false); setQuestion(''); setFile(null); setImportPreview(null); setImportError(''); setImportBusy(false); setImageFile(null); setImageError(''); setProgress([]); progressRef.current = []; setPlan(null); planRef.current = null;
     return () => { pending.current?.abort(); importRequest.current?.abort(); };
@@ -150,8 +154,8 @@ export function AiChat({ userId, scope, canImport }: { userId: string; scope: st
   async function send() {
     if (busy || importBusy || (!question.trim() && !imageFile)) return;
     // A plain follow-up exports the already-authorized snapshot, not a fresh default date range.
-    if (!imageFile && reusesPreviousChart(question)) {
-      const previous = messages.findLast(message => message.role === 'assistant' && (message.evidence || message.downloadEvidence));
+    if (!simulation && !imageFile && reusesPreviousChart(question)) {
+      const previous = messages.findLast(message => !message.simulationId && message.role === 'assistant' && (message.evidence || message.downloadEvidence));
       const snapshot = previous?.evidence ?? previous?.downloadEvidence ?? [];
       const available = chartsFromEvidence(snapshot).length > 0;
       setMessages([...messages, { role: 'user', content: question.trim() }, {
@@ -163,13 +167,13 @@ export function AiChat({ userId, scope, canImport }: { userId: string; scope: st
       return;
     }
     const controller = new AbortController(); pending.current = controller;
-    const next: Message[] = [...messages, { role: 'user', content: question.trim() || '请描述图片中的内容，并说明能确认什么、不能确认什么。', imageName: imageFile?.name }];
+    const next: Message[] = [...messages, { role: 'user', simulationId: simulation?.id, content: question.trim() || '请描述图片中的内容，并说明能确认什么、不能确认什么。', imageName: imageFile?.name }];
     progressRef.current = [{ id: 'auth', label: '验证登录与访问权限', state: 'running' }];
     planRef.current = null; setPlan(null); setProgress(progressRef.current); setBusy(true); setError(''); setLoginRequired(false);
     try {
       const dataUrl = imageFile ? await imageDataUrl(imageFile) : undefined;
       controller.signal.throwIfAborted();
-      const payload = JSON.stringify({ messages: next.slice(-11).map(({ role, content }) => ({ role, content })), ...(imageFile && dataUrl ? { image: { name: imageFile.name.slice(0, 120), dataUrl } } : {}) });
+      const payload = JSON.stringify({ messages: next.filter(m => m.simulationId === simulation?.id).slice(-11).map(({ role, content }) => ({ role, content })), ...(simulation ? { simulation } : {}), ...(imageFile && dataUrl ? { image: { name: imageFile.name.slice(0, 120), dataUrl } } : {}) });
       const response = await assistantFetch(token => fetch('/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'x-auth-token': token }, body: payload, signal: controller.signal }), controller.signal);
       if (!response.ok) { const failure = await response.json(); throw new Error(failure.error || '分析失败'); }
       const onProgress = (step: ProgressStep) => {
@@ -183,7 +187,7 @@ export function AiChat({ userId, scope, canImport }: { userId: string; scope: st
       const data: AssistantResult = streamed
         ? await readAssistantStream(response, onProgress, controller.signal, onPlan) : await response.json();
       if (controller.signal.aborted) return;
-      setMessages([...next, { role: 'assistant', content: data.answer, downloadEvidence: !imageFile && wantsChartDownload(question) ? data.evidence : undefined, imageObservation: data.imageObservation, evidence: data.evidence, sources: data.sources, toolTrace: data.toolTrace, progress: streamed ? progressRef.current : [], plan: data.plan ?? planRef.current ?? undefined, outcome: data.outcome }]); setQuestion(''); setImageFile(null);
+      setMessages([...next, { role: 'assistant', simulationId: simulation?.id, content: data.answer, downloadEvidence: !imageFile && wantsChartDownload(question) ? data.evidence : undefined, imageObservation: data.imageObservation, evidence: data.evidence, sources: data.sources, toolTrace: data.toolTrace, progress: streamed ? progressRef.current : [], plan: data.plan ?? planRef.current ?? undefined, outcome: data.outcome }]); setQuestion(''); setImageFile(null);
     } catch (e) { if (!controller.signal.aborted) { setLoginRequired(e instanceof AssistantSessionError); setError(e instanceof Error ? e.message : '网络异常，请重试'); } }
     finally { if (pending.current === controller) { setBusy(false); setProgress([]); progressRef.current = []; setPlan(null); planRef.current = null; pending.current = null; } }
   }
@@ -207,6 +211,7 @@ export function AiChat({ userId, scope, canImport }: { userId: string; scope: st
       {messages.map((m, i) => <div key={i} className={`flex gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
         {m.role === 'assistant' && <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-teal-100 text-teal-700"><Droplets className="size-4" /></span>}
         <div className={`min-w-0 rounded-2xl px-3.5 py-3 text-sm leading-relaxed shadow-sm ${m.role === 'user' ? 'max-w-[88%] rounded-tr-sm bg-teal-700 text-white' : 'w-full max-w-[calc(100%-2.25rem)] rounded-tl-sm border border-slate-100 bg-slate-50 text-slate-800'}`}>
+          {m.simulationId && <p className="mb-1 text-xs opacity-70">仿真分析{m.simulationId !== simulation?.id ? ' · 历史报告' : ' · 本次报告'}</p>}
           {m.role === 'assistant' ? <AnswerContent content={m.content} /> : <>{m.imageName && <p className="mb-1 flex items-center gap-1 text-xs text-teal-100"><ImageIcon className="size-3.5" />图片 · {m.imageName}</p>}<p className="whitespace-pre-wrap break-words">{m.content}</p></>}
           {m.imageObservation && <details className="mt-3 rounded-xl border border-teal-100 bg-white px-3 py-2 text-xs"><summary className="cursor-pointer font-medium text-teal-800">查看图片识别内容</summary><p className="mt-2 whitespace-pre-wrap text-slate-600">{m.imageObservation}</p><p className="mt-2 text-slate-500">图片观察仅供分析，不是数据库监测记录。</p></details>}
           {m.role === 'assistant' && (!!m.progress?.length || !!m.plan) && <details className="mt-3 rounded-xl border border-teal-100 bg-white px-3 py-2 text-xs"><summary className="cursor-pointer font-medium text-teal-800">查看本次任务计划与分析过程</summary>{m.plan && <PlanList plan={m.plan} progress={m.progress ?? []} finished outcome={m.outcome} />}{!!m.progress?.length && <ProgressList steps={m.progress} />}</details>}
@@ -242,6 +247,7 @@ export function AiChat({ userId, scope, canImport }: { userId: string; scope: st
         </>}
       </div>}
       {importError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{importError}</p>}
+      {simulation && <div className="mx-3 mb-2 flex items-center justify-between rounded-lg bg-sky-50 p-2 text-xs text-sky-900"><span>已关联本次仿真 · 关注浓度 {simulation.threshold} mg/L · 仿真数据不等同监测记录</span><Button size="sm" variant="ghost" onClick={onClearSimulation}>关闭关联</Button></div>}
       {imageError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{imageError}</p>}
     </div>
     <div className="shrink-0 border-t border-slate-100 bg-white p-4">

@@ -1,16 +1,17 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { X, Download, Volume2, VolumeX, Loader2, Waves, Sparkles, Droplets } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogClose } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/lib/auth-context';
 import { assistantFetch } from '@/lib/water-assistant/request';
 import styles from './water-assistant.module.css';
 import { AiChat } from './ai-chat';
+import SimulationAnalysis from '@/components/groundwater/simulation-analysis';
+import { getSimulationSession, setSimulationContext, SIMULATION_SESSION_EVENT, SIMULATION_ANALYZE_EVENT, type SimulationSession } from '@/lib/groundwater/report-session';
 
 type Point = { x: number; y: number };
 const day = (n: number) => new Date(n + 28800000).toISOString().slice(0, 10);
@@ -18,16 +19,20 @@ const keepInside = (p: Point): Point => ({ x: Math.max(0, Math.min(window.innerW
 export function WaterAssistant() {
   const { session } = useAuth();
   const pathname = usePathname();
+  const router = useRouter();
+  const [simulation, setSimulation] = useState<SimulationSession | null>(null);
+  const [showAnalysis, setShowAnalysis] = useState(false);
+  useEffect(() => {
+    const update = () => { const value = getSimulationSession(); const next = value?.ownerId === session?.user.id ? value : null; setSimulation(next); if (!next) setShowAnalysis(false); };
+    const openAnalysis = () => { const value = getSimulationSession(); if (value?.ownerId !== session?.user.id) return; update(); setShowAnalysis(true); setOpen(true); };
+    update(); window.addEventListener(SIMULATION_SESSION_EVENT, update); window.addEventListener(SIMULATION_ANALYZE_EVENT, openAnalysis);
+    return () => { window.removeEventListener(SIMULATION_SESSION_EVENT, update); window.removeEventListener(SIMULATION_ANALYZE_EVENT, openAnalysis); };
+  }, [session?.user.id]);
   const active = !!session && /^\/(enterprise|admin)(\/|$)/.test(pathname);
   const role = pathname.startsWith('/admin') ? 'admin' : 'enterprise';
   const [position, setPosition] = useState<Point | null>(null);
   const [open, setOpen] = useState(false), [voice, setVoice] = useState(false), [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('嗨，我是小水滴！让我们守护水质健康吧。');
-  const [demoOpen, setDemoOpen] = useState(false);
-  const [demoStep, setDemoStep] = useState<number | null>(null);
-  const demoFrame = useRef<HTMLIFrameElement>(null);
-  const demoTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const cancelDemo = useCallback(() => { demoTimers.current.forEach(clearTimeout); demoTimers.current = []; setDemoStep(null); }, []);
   const [action, setAction] = useState('idle');
   const [startDate, setStart] = useState(''), [endDate, setEnd] = useState('');
   const [download, setDownload] = useState<string | null>(null);
@@ -64,16 +69,7 @@ export function WaterAssistant() {
     if (downloadRef.current) { URL.revokeObjectURL(downloadRef.current); downloadRef.current = null; }
     setMessage('嗨，我是小水滴！让我们守护水质健康吧。');
   }, [session?.user.id]);
-  useEffect(() => { setOpen(false); setDemoOpen(false); cancelDemo(); }, [pathname, session?.user.id, cancelDemo]);
-  useEffect(() => { if (!open) cancelDemo(); return () => demoTimers.current.forEach(clearTimeout); }, [open, cancelDemo]);
-  useEffect(() => {
-    if (!demoOpen) return;
-    const closeFromFrame = (event: MessageEvent) => {
-      if (event.source === demoFrame.current?.contentWindow && event.data === 'water-demo-close') setDemoOpen(false);
-    };
-    window.addEventListener('message', closeFromFrame);
-    return () => window.removeEventListener('message', closeFromFrame);
-  }, [demoOpen]);
+  useEffect(() => { setOpen(false); setShowAnalysis(false); }, [pathname, session?.user.id]);
   useEffect(() => {
     if (!open) return;
     panel.current?.focus();
@@ -145,16 +141,6 @@ export function WaterAssistant() {
     } catch (e) { if (!controller.signal.aborted) setMessage(e instanceof Error ? e.message : '生成失败，请重试'); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
-  function prepareDemo() {
-    if (demoStep !== null) return;
-    cancelDemo(); setDemoStep(0); setMessage('来看看污染物是怎么扩散的吧！'); animate('greet');
-    if (voice) play('simulation');
-    demoTimers.current = [
-      setTimeout(() => setDemoStep(1), 800),
-      setTimeout(() => setDemoStep(2), 1600),
-      setTimeout(() => { setDemoOpen(true); setOpen(false); setMessage('演示准备好啦，可以旋转模型或剖切查看。'); }, 2400),
-    ];
-  }
   if (!active || !position) return null;
   const viewportWidth = window.innerWidth;
   const workspaceWidth = Math.min(980, viewportWidth - 24);
@@ -173,32 +159,26 @@ export function WaterAssistant() {
         <Button size="icon" variant="ghost" className="shrink-0 text-white hover:bg-white/20 hover:text-white" aria-label="收起小水滴工作台" onClick={() => { setOpen(false); pet.current?.focus(); }}><X className="size-4" /></Button>
       </header>
       <div className={styles['workspace-body']}>
-        <div className={styles['conversation-pane']}><AiChat key={`${session.user.id}:${role}`} userId={session.user.id} scope={role === 'admin' ? '所属园区' : '本企业'} canImport={role === 'enterprise'} /></div>
+        <div className={`${styles['conversation-pane']} flex flex-col`}>
+          {simulation && <div className="flex shrink-0 gap-2 border-b bg-white p-2"><Button size="sm" variant={showAnalysis ? 'default' : 'outline'} onClick={() => setShowAnalysis(true)}>本次仿真报告</Button><Button size="sm" variant={!showAnalysis ? 'default' : 'outline'} onClick={() => setShowAnalysis(false)}>对话</Button></div>}
+          {simulation && <div className={showAnalysis ? 'min-h-0 flex-1' : 'hidden'}><SimulationAnalysis key={simulation.id} session={simulation} onChat={() => setShowAnalysis(false)} /></div>}
+          <div className={showAnalysis ? 'hidden' : 'min-h-0 flex-1'}><AiChat key={`${session.user.id}:${role}`} userId={session.user.id} scope={role === 'admin' ? '所属园区' : '本企业'} canImport={role === 'enterprise'} simulation={simulation?.context} onClearSimulation={() => { if (simulation) setSimulationContext(simulation.id); }} /></div>
+        </div>
         <aside className={styles['tools-pane']} aria-label="快捷操作">
-          <div className={styles['tools-title']}><span className="font-semibold text-teal-950">快捷操作</span><span className="text-xs text-slate-500">监测与演示</span></div>
+          <div className={styles['tools-title']}><span className="font-semibold text-teal-950">快捷操作</span><span className="text-xs text-slate-500">监测与仿真</span></div>
           <div className={styles['quick-grid']}>
-            <Button variant="outline" className={styles['quick-button']} disabled={busy || demoStep !== null || !startDate || !endDate || startDate > endDate} onClick={generate}>{busy ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />}<span>{busy ? '正在生成…' : '生成Word报告'}</span></Button>
+            <Button variant="outline" className={styles['quick-button']} disabled={busy || !startDate || !endDate || startDate > endDate} onClick={generate}>{busy ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />}<span>{busy ? '正在生成…' : '生成Word报告'}</span></Button>
             <Button variant="outline" className={styles['quick-button']} aria-pressed={voice} onClick={() => { const enabled = !voice; setVoice(enabled); try { localStorage.setItem('water-assistant-voice', String(enabled)); } catch { /* optional */ } if (enabled) play('enabled', true); else sound.current?.pause(); }}>{voice ? <Volume2 className="size-5" /> : <VolumeX className="size-5" />}<span>{voice ? '语音已开启' : '开启语音提示'}</span></Button>
-            <Button variant="outline" className={styles['quick-button']} disabled={demoStep !== null || busy} onClick={prepareDemo}>{demoStep !== null ? <Loader2 className="size-5 animate-spin" /> : <Waves className="size-5" />}<span>{demoStep !== null ? '准备演示中…' : '污染扩散演示'}</span></Button>
+            <Button variant="outline" className={styles['quick-button']} onClick={() => { if (simulation) { setShowAnalysis(true); setOpen(true); } else { router.push(`/${role}/simulation`); setOpen(false); } }}><Waves className="size-5" /><span>{simulation ? '分析本次仿真' : '仿真工作台'}</span></Button>
           </div>
           <details className={styles['date-settings']}><summary className="cursor-pointer text-xs font-medium text-teal-800">调整报告时间 · 默认近7天</summary><div className="mt-3 grid grid-cols-2 gap-2"><div><Label htmlFor="water-start" className="text-xs">开始日期</Label><Input id="water-start" type="date" value={startDate} max={endDate || undefined} onChange={e => setStart(e.target.value)} disabled={busy} className="mt-1" /></div><div><Label htmlFor="water-end" className="text-xs">结束日期</Label><Input id="water-end" type="date" value={endDate} min={startDate || undefined} onChange={e => setEnd(e.target.value)} disabled={busy} className="mt-1" /></div></div></details>
           {download && <a className="block text-xs font-medium text-teal-700 underline" href={download} download={filename}>再次下载报告</a>}
-          {demoStep !== null && <div className="text-xs text-teal-700" role="status">{['正在加载三维网格…', '正在准备扩散动画…', '演示准备完成。'][demoStep]}<Button variant="ghost" size="sm" onClick={cancelDemo}>取消</Button></div>}
           <p className={styles['tool-status']} role="status">{message}</p>
-          <p className="text-xs text-slate-500">污染演示为固定场景示意，非实时预测。</p>
+          <p className="text-xs text-slate-500">仿真分析使用本次计算结果，不代表实测污染结论。</p>
         </aside>
       </div>
     </section>
-    <Dialog open={demoOpen} onOpenChange={setDemoOpen}>
-      <DialogContent className="flex h-[94dvh] w-[96vw] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-[1400px]" showCloseButton={false} onCloseAutoFocus={e => { e.preventDefault(); pet.current?.focus(); }}>
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3">
-          <div><DialogTitle>污染扩散演示</DialogTitle><DialogDescription className="mt-1 text-xs">固定场景示意，非实时预测。关闭后返回原页面。</DialogDescription></div>
-          <DialogClose asChild><Button variant="ghost" size="icon" aria-label="关闭污染扩散演示"><X className="size-4" /></Button></DialogClose>
-        </div>
-        {demoOpen && <iframe ref={demoFrame} title="三维网格污染扩散演示" src="/water-assistant/pollution-demo.html?autoplay=1" sandbox="allow-scripts" className="min-h-0 w-full flex-1 border-0" />}
-      </DialogContent>
-    </Dialog>
-    {!open && !demoOpen && <div className={styles.bubble} role="status">{message}</div>}
+    {!open && <div className={styles.bubble} role="status">{message}</div>}
     <button ref={pet} className={styles.pet} data-action={action} aria-label="小水滴，点击展开助手，拖动调整位置，方向键移动" aria-expanded={open}
       onPointerDown={e => { if (e.button !== 0) return; e.currentTarget.setPointerCapture(e.pointerId); wasDragged.current = false; drag.current = { x: e.clientX, y: e.clientY, origin: position, moved: false }; }}
       onPointerMove={e => { const d = drag.current; if (!d) return; const dx = e.clientX - d.x, dy = e.clientY - d.y; if (Math.hypot(dx, dy) > 6) d.moved = true; if (d.moved) { wasDragged.current = true; setOpen(false); move({ x: d.origin.x + dx, y: d.origin.y + dy }); } }}
