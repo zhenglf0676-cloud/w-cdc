@@ -11,6 +11,7 @@ import {
 } from "@/lib/groundwater/geometry";
 import type { Stratum } from "@/lib/groundwater/display";
 import type { attachGroundwaterScene } from "./map-volume-layer";
+import type { SimulationReport, ReportPlace } from "@/lib/groundwater/report";
 import type { ObservationPoint } from "@/lib/groundwater/observation";
 interface LngLat {
   getLng: () => number;
@@ -105,6 +106,12 @@ export interface SceneProps {
   onSelect: (points: Point[]) => void;
   onSourceToolChange?: (tool: SourceTool) => void;
   onPick?: (point: ObservationPoint) => void;
+  report?: SimulationReport;
+  reportPicking?: boolean;
+  exportToken?: string;
+  onReportPick?: (point: Point) => void;
+  onReportPlaces?: (data: { places: ReportPlace[]; status: "complete" | "unavailable" }) => void;
+  onReportImage?: (data: { token: string; dataUrl?: string; error?: string }) => void;
   onLayerSelect?: (id: number) => void;
 }
 export default function MapScene(props: SceneProps) {
