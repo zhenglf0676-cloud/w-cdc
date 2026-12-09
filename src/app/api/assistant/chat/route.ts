@@ -1,3 +1,5 @@
+import { simulationContextSchema } from '@/lib/groundwater/report';
+import { answerSimulation } from '@/lib/water-assistant/simulation';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
@@ -21,6 +23,7 @@ export const maxDuration = 120;
 const input = z.object({
   messages: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().min(1).max(6000) }).strict()).min(1).max(12),
   image: assistantImageInput.optional(),
+  simulation: simulationContextSchema.optional(),
 }).strict();
 const completion = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().nullable().optional(), tool_calls: z.array(z.object({ id: z.string(), type: z.literal('function'), function: z.object({ name: z.string(), arguments: z.string() }) })).max(4).optional() }) })).min(1) });
 const tools = [
@@ -44,6 +47,10 @@ export async function POST(request: Request) {
     const { data: profile, error: pe } = await client.from('profiles').select('role, park_name').eq('user_id', user.id).single();
     if (pe || !profile || !['admin', 'enterprise'].includes(profile.role) || (profile.role === 'admin' && !profile.park_name)) return NextResponse.json({ error: '无权限或未配置园区' }, { status: 403, headers });
     const scope: Scope = { role: profile.role, park: profile.park_name ?? '', userId: user.id };
+    if (body.data.simulation) {
+      if (body.data.image) return NextResponse.json({ error: '仿真分析暂不同时接收图片，请先取消图片或关闭仿真上下文。' }, { status: 400, headers });
+      return answerSimulation(request, body.data.messages, body.data.simulation, scope);
+    }
     const key = process.env.WATER_AI_API_KEY;
     if (!key) return NextResponse.json({ error: 'AI尚未配置，请管理员在服务器配置模型密钥' }, { status: 503, headers });
     if (request.headers.get('accept')?.includes('text/event-stream')) {
