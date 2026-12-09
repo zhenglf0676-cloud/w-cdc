@@ -2,11 +2,19 @@
 import { useCallback, useEffect, useState } from "react";
 import MapScene, { type SceneProps, type SourceTool } from "./map-scene";
 import type { ObservationPoint } from "@/lib/groundwater/observation";
+import ReportScene from "./report-scene";
+import type { ReportPlace } from "@/lib/groundwater/report";
 import type { Point } from "@/lib/groundwater/geometry";
 export default function SceneBridge() {
   const [props, setProps] = useState<Omit<
     SceneProps,
-    "onSelect" | "onPick" | "onLayerSelect" | "onSourceToolChange"
+    | "onSelect"
+    | "onPick"
+    | "onLayerSelect"
+    | "onSourceToolChange"
+    | "onReportPick"
+    | "onReportPlaces"
+    | "onReportImage"
   > | null>(null);
   useEffect(() => {
     const receive = (e: MessageEvent<unknown>) => {
@@ -21,7 +29,13 @@ export default function SceneBridge() {
         type?: string;
         props?: Omit<
           SceneProps,
-          "onSelect" | "onPick" | "onLayerSelect" | "onSourceToolChange"
+          | "onSelect"
+          | "onPick"
+          | "onLayerSelect"
+          | "onSourceToolChange"
+          | "onReportPick"
+          | "onReportPlaces"
+          | "onReportImage"
         >;
       };
       if (m.type === "groundwater-scene-ping")
@@ -65,7 +79,40 @@ export default function SceneBridge() {
       ),
     [],
   );
-  return props ? (
+  const reportPick = useCallback(
+    (point: Point) =>
+      parent.postMessage(
+        { type: "groundwater-report-pick", point },
+        location.origin,
+      ),
+    [],
+  );
+  const reportPlaces = useCallback(
+    (data: { places: ReportPlace[]; status: "complete" | "unavailable" }) =>
+      parent.postMessage(
+        { type: "groundwater-report-places", ...data },
+        location.origin,
+      ),
+    [],
+  );
+  const reportImage = useCallback(
+    (data: { token: string; dataUrl?: string; error?: string }) =>
+      parent.postMessage(
+        { type: "groundwater-report-image", ...data },
+        location.origin,
+      ),
+    [],
+  );
+  return props?.report ? (
+    <ReportScene
+      {...props}
+      report={props.report}
+      onSelect={select}
+      onReportPick={reportPick}
+      onReportPlaces={reportPlaces}
+      onReportImage={reportImage}
+    />
+  ) : props ? (
     <MapScene
       {...props}
       onSelect={select}

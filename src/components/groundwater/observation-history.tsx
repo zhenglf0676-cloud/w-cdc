@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useId } from "react";
 import {
   CartesianGrid,
   Line,
@@ -29,13 +29,18 @@ export default function ObservationHistory({
   frame,
   onDepth,
   onFrame,
+  label = "M1",
+  reportThreshold,
 }: {
   result: Simulation;
   point: ObservationPoint;
   frame: number;
   onDepth: (depth: number) => void;
   onFrame: (frame: number) => void;
+  label?: string;
+  reportThreshold?: number;
 }) {
+  const depthId = useId();
   const [depth, setDepth] = useState(String(Number(point.depth.toFixed(2))));
   const [error, setError] = useState("");
   useEffect(() => {
@@ -68,7 +73,7 @@ export default function ObservationHistory({
           <div>
             <h3 className="font-semibold text-slate-900">
               <span className="mr-2 rounded-md bg-sky-600 px-2 py-1 text-xs text-white">
-                M1
+                {label}
               </span>
               浓度历时曲线
             </h3>
@@ -81,9 +86,9 @@ export default function ObservationHistory({
             </p>
           </div>
           <div className="w-44 space-y-1.5">
-            <Label htmlFor="gw-observation-depth">观测深度（m）</Label>
+            <Label htmlFor={depthId}>观测深度（m）</Label>
             <Input
-              id="gw-observation-depth"
+              id={depthId}
               type="number"
               min={0}
               max={total}
@@ -95,12 +100,9 @@ export default function ObservationHistory({
                 if (e.key === "Enter") e.currentTarget.blur();
               }}
               aria-invalid={!!error}
-              aria-describedby="gw-observation-depth-help"
+              aria-describedby={`${depthId}-help`}
             />
-            <p
-              id="gw-observation-depth-help"
-              className="text-xs text-slate-500"
-            >
+            <p id={`${depthId}-help`} className="text-xs text-slate-500">
               回车或移开光标更新曲线
             </p>
           </div>
@@ -141,7 +143,7 @@ export default function ObservationHistory({
         <div
           tabIndex={0}
           role="group"
-          aria-label="M1浓度曲线，点击曲线或使用左右方向键切换模拟时刻"
+          aria-label="观测点浓度曲线，点击曲线或使用左右方向键切换模拟时刻"
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
               e.preventDefault();
@@ -158,7 +160,9 @@ export default function ObservationHistory({
           }}
         >
           <ChartContainer
-            config={{ concentration: { label: "M1浓度", color: "#0284c7" } }}
+            config={{
+              concentration: { label: `${label}浓度`, color: "#0284c7" },
+            }}
             className="h-[260px] w-full aspect-auto"
           >
             <LineChart
@@ -192,8 +196,11 @@ export default function ObservationHistory({
               <YAxis
                 domain={[
                   0,
-                  history.peak.concentration > 0
-                    ? history.peak.concentration * 1.12
+                  Math.max(history.peak.concentration, reportThreshold ?? 0) > 0
+                    ? Math.max(
+                        history.peak.concentration,
+                        reportThreshold ?? 0,
+                      ) * 1.12
                     : 1,
                 ]}
                 width={62}
@@ -208,7 +215,7 @@ export default function ObservationHistory({
               <Tooltip
                 formatter={(value) => [
                   `${formatConcentration(Number(value))} mg/L`,
-                  "M1浓度",
+                  `${label}浓度`,
                 ]}
                 labelFormatter={(value) => `第 ${day(Number(value))} 天`}
                 contentStyle={{ borderRadius: 12, fontSize: 12 }}
@@ -222,6 +229,18 @@ export default function ObservationHistory({
                 activeDot={{ r: 5 }}
                 isAnimationActive={false}
               />
+              {reportThreshold !== undefined && (
+                <ReferenceLine
+                  y={reportThreshold}
+                  stroke="#ef4444"
+                  strokeDasharray="6 4"
+                  label={{
+                    value: "关注值",
+                    position: "insideTopRight",
+                    fontSize: 11,
+                  }}
+                />
+              )}
               <ReferenceLine
                 x={current.day}
                 stroke="#475569"
@@ -238,7 +257,9 @@ export default function ObservationHistory({
           </ChartContainer>
         </div>
         <p className="text-xs leading-5 text-slate-500">
-          完整曲线始终显示，竖线对应地图当前时刻；点击曲线可跳转时间。曲线为指定深度的模拟网格插值浓度，平面云图为土层平均浓度，二者含义不同；均非实测数据。
+          {reportThreshold !== undefined
+            ? "竖线对应曲线查询时刻；点击曲线可查询各时刻浓度，报告地图始终显示模拟结束时范围。曲线为固定深度的网格插值浓度，地图为全土层最大浓度投影；红色虚线为用户关注值，均非实测数据。"
+            : "完整曲线始终显示，竖线对应地图当前时刻；点击曲线可跳转时间。曲线为指定深度的模拟网格插值浓度，平面云图为土层平均浓度，二者含义不同；均非实测数据。"}
         </p>
         {history.peak.concentration === 0 && (
           <p className="text-sm text-slate-600">

@@ -1,4 +1,6 @@
 "use client";
+import { useAuth } from "@/lib/auth-context";
+import { clearSimulationSession, setSimulationSession, SIMULATION_ANALYZE_EVENT } from "@/lib/groundwater/report-session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
@@ -83,6 +85,8 @@ function flatten(s: Scenario) {
   return v;
 }
 export default function GroundwaterWorkspace() {
+  const { session: authSession } = useAuth();
+  const [simulationId, setSimulationId] = useState("");
   const [values, setValues] = useState<FlatValues>({
       length: "240",
       width: "160",
@@ -189,6 +193,11 @@ export default function GroundwaterWorkspace() {
     (l) => Number.isFinite(l.thickness) && l.thickness > 0,
   );
   const displayedResult = dirty ? null : result;
+  useEffect(() => {
+    if (!displayedResult || !simulationId || !authSession?.user.id) return;
+    setSimulationSession({ ownerId: authSession.user.id, id: simulationId, result: displayedResult, origin: dataOrigin });
+    return () => clearSimulationSession(simulationId);
+  }, [displayedResult, simulationId, authSession?.user.id, dataOrigin]);
   const pick = useCallback(
     (p: ObservationPoint) => {
       if (
@@ -326,6 +335,7 @@ export default function GroundwaterWorkspace() {
     );
     setFootprint(undefined);
     setResult(null);
+    setSimulationId("");
     setSourceTool(null);
     setEnded(false);
     setCaseNumber((n) => n + 1);
@@ -508,6 +518,7 @@ export default function GroundwaterWorkspace() {
         if (m.type === "error") setError(m.message);
         else {
           setResult(m.result);
+          setSimulationId(crypto.randomUUID());
           setFrame(0);
           setObservation(null);
           setObservationPicking(false);
@@ -1108,6 +1119,7 @@ export default function GroundwaterWorkspace() {
               </div>
               {displayedResult && (
                 <div className="flex flex-wrap items-center gap-3 rounded-xl border border-sky-100 bg-white px-3 py-2">
+                  <Button size="sm" onClick={() => { setPlaying(false); window.dispatchEvent(new Event(SIMULATION_ANALYZE_EVENT)); }}>让小水滴分析本次模拟</Button>
                   <Button
                     size="sm"
                     variant={observationPicking ? "default" : "outline"}
