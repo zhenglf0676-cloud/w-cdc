@@ -8,6 +8,7 @@ import type { Point } from "@/lib/groundwater/geometry";
 export default function SceneBridge() {
   const [props, setProps] = useState<Omit<
     SceneProps,
+    | "onHeadPoint"
     | "onSelect"
     | "onPick"
     | "onLayerSelect"
@@ -29,6 +30,7 @@ export default function SceneBridge() {
         type?: string;
         props?: Omit<
           SceneProps,
+          | "onHeadPoint"
           | "onSelect"
           | "onPick"
           | "onLayerSelect"
@@ -116,6 +118,12 @@ export default function SceneBridge() {
     <MapScene
       {...props}
       onSelect={select}
+      onHeadPoint={(at) =>
+        parent.postMessage(
+          { type: "groundwater-head", at, layer: props.layer },
+          location.origin,
+        )
+      }
       onSourceToolChange={sourceTool}
       onPick={pick}
       onLayerSelect={layer}

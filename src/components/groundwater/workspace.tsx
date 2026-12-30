@@ -1,6 +1,23 @@
 "use client";
+import {
+  underResolved,
+  headDrafts,
+  headName,
+  parseHeads,
+  type HeadDraft,
+} from "@/lib/groundwater/boundary";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
 import { useAuth } from "@/lib/auth-context";
-import { clearSimulationSession, setSimulationSession, SIMULATION_ANALYZE_EVENT } from "@/lib/groundwater/report-session";
+import {
+  clearSimulationSession,
+  setSimulationSession,
+  SIMULATION_ANALYZE_EVENT,
+} from "@/lib/groundwater/report-session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
@@ -32,6 +49,7 @@ import {
   toLocal,
   toGeographic,
   polygonArea,
+  isSimplePolygon,
   polygonCenter,
   selectSourceGeometry,
   type Point,
@@ -64,8 +82,6 @@ const layerFields = [
   ["alphaL", "纵向弥散度（m）"],
   ["alphaH", "水平横向弥散度（m）"],
   ["alphaV", "垂向弥散度（m）"],
-  ["headLeft", "西侧边界水头（m）"],
-  ["headRight", "东侧边界水头（m）"],
 ] as const;
 const sourceFields = [
   ["x", "距西侧距离（m）"],
@@ -120,8 +136,14 @@ export default function GroundwaterWorkspace() {
       block: "nearest",
     });
   }, [observationX, observationY]);
-  const [flow, setFlow] = useState(true),
-    [flowAnimate, setFlowAnimate] = useState(true);
+  const [heads, setHeads] = useState(() => headDrafts());
+  const [headDomain, setHeadDomain] = useState<MapDomain | null>(null);
+  const [showHeads, setShowHeads] = useState(true);
+  const [edit, setEdit] = useState<HeadDraft | null>(null);
+  const [density, setDensity] = useState(1);
+  const [vectors, setVectors] = useState("mass");
+  const flow = vectors !== "off";
+  const [flowAnimate, setFlowAnimate] = useState(true);
   const [enhance, setEnhance] = useState(true);
   const [layerCount, setLayerCount] = useState(3);
   const [dataOrigin, setDataOrigin] = useState<
@@ -129,6 +151,25 @@ export default function GroundwaterWorkspace() {
   >("manual");
   const [grid, setGrid] = useState<"standard" | "fine">("fine");
   const [footprint, setFootprint] = useState<Point[] | undefined>();
+  const [useFlux, setUseFlux] = useState(true);
+  const uniform = !!footprint && useFlux;
+  const area =
+    footprint &&
+    footprint.every((p) => p.every(Number.isFinite)) &&
+    isSimplePolygon(footprint)
+      ? polygonArea(footprint)
+      : NaN;
+  const rate = area * Number(values["source.areaFlux"]);
+  const activeDays = Math.min(
+    Number(values.days),
+    Number(values["source.duration"]),
+  );
+  const formatDose = (value: number) =>
+    value > 0 && Number.isFinite(value)
+      ? Number(value.toPrecision(7)).toLocaleString("zh-CN", {
+          maximumSignificantDigits: 7,
+        })
+      : "—";
   const [ended, setEnded] = useState(false),
     [caseNumber, setCaseNumber] = useState(1),
     [sourceTool, setSourceTool] = useState<"point" | "polygon" | null>(null);
@@ -195,7 +236,12 @@ export default function GroundwaterWorkspace() {
   const displayedResult = dirty ? null : result;
   useEffect(() => {
     if (!displayedResult || !simulationId || !authSession?.user.id) return;
-    setSimulationSession({ ownerId: authSession.user.id, id: simulationId, result: displayedResult, origin: dataOrigin });
+    setSimulationSession({
+      ownerId: authSession.user.id,
+      id: simulationId,
+      result: displayedResult,
+      origin: dataOrigin,
+    });
     return () => clearSimulationSession(simulationId);
   }, [displayedResult, simulationId, authSession?.user.id, dataOrigin]);
   const pick = useCallback(
@@ -218,6 +264,21 @@ export default function GroundwaterWorkspace() {
     setPlaying(false);
     setObservation(null);
     setObservationPicking(false);
+  }
+  function updateHeads(next: HeadDraft[]) {
+    if (locked) return;
+    setHeadDomain((prev) => prev ?? domain);
+    setHeads(next);
+    invalidate();
+    setError("");
+    setDataOrigin((v) => (v === "manual" ? v : "adjusted"));
+  }
+  function saveHead(remove = false) {
+    if (!edit) return;
+    const next = heads.filter((p) => p.at !== edit.at);
+    if (!remove) next.push(edit);
+    updateHeads(next.sort((a, b) => a.at - b.at));
+    setEdit(null);
   }
   function changeLayers(remove?: number) {
     if (
@@ -255,6 +316,7 @@ export default function GroundwaterWorkspace() {
   function fillExample() {
     setValues((v) => ({
       ...flatten(example),
+      "source.areaFlux": "10",
       ...Object.fromEntries(
         (["longitude", "latitude", "length", "width"] as const).map((k) => [
           k,
@@ -272,10 +334,14 @@ export default function GroundwaterWorkspace() {
             ),
           }),
     }));
+    setHeadDomain(null);
+    setHeads(headDrafts(true));
+    setShowHeads(true);
     setLayerCount(example.layers.length);
     setLayer(0);
     setVisible(example.layers.map(() => true));
     setSolo(false);
+    setUseFlux(true);
     setMode(example.source.mode);
     setDataOrigin("example");
     invalidate();
@@ -294,6 +360,7 @@ export default function GroundwaterWorkspace() {
         "source.y": String(source.point[1]),
       }));
       setFootprint(source.footprint);
+      if (source.footprint) setUseFlux(true);
       setSourceTool(null);
       invalidate();
       setError("");
@@ -353,10 +420,14 @@ export default function GroundwaterWorkspace() {
     setCut(100);
     setGap(12);
     setOpacity(22);
-    setFlow(true);
+    setVectors("mass");
+    setShowHeads(true);
+    setDensity(1);
     setFlowAnimate(true);
     setEnhance(true);
     if (!reuse) {
+      setHeadDomain(null);
+      setHeads(headDrafts());
       setLayerCount(3);
       setDataOrigin("manual");
       setMode("continuous");
@@ -450,10 +521,15 @@ export default function GroundwaterWorkspace() {
           throw new Error("请完整填写所有数值参数，或先填入示例参数。");
         return Number(value);
       };
+      if (uniform && (!(area >= 0.0001) || !Number.isFinite(area)))
+        throw new Error("请检查面源顶点，确保多边形面积有效且边界不自交。");
+      if (uniform && (!(rate > 0) || rate > 1e12))
+        throw new Error("请填写正的面源释放强度，日总量不得超过 10¹² g/d。");
       const scenario = {
         version: 1,
         grid,
         ...Object.fromEntries(fields.map(([key]) => [key, num(key)])),
+        surfaceBoundary: parseHeads(heads),
         layers: Array.from({ length: layerCount }, (_, i) => ({
           name: values[`l${i}.name`] ?? "",
           ...Object.fromEntries(
@@ -461,13 +537,13 @@ export default function GroundwaterWorkspace() {
           ),
         })),
         source: {
-          ...Object.fromEntries(
-            sourceFields.map(([key]) => [
-              key,
-              key === "duration" && mode === "pulse" ? 1 : num(`source.${key}`),
-            ]),
-          ),
-          mode,
+          x: num("source.x"),
+          y: num("source.y"),
+          mode: uniform ? "continuous" : mode,
+          depth: uniform ? 0 : num("source.depth"),
+          amount: uniform ? rate : num("source.amount"),
+          ...(uniform ? { areaFlux: num("source.areaFlux") } : {}),
+          duration: !uniform && mode === "pulse" ? 1 : num("source.duration"),
           footprint,
         },
       };
@@ -665,10 +741,8 @@ export default function GroundwaterWorkspace() {
                 {footprint && (
                   <p className="text-sm text-slate-600">
                     释放面积{" "}
-                    {Number.isFinite(polygonArea(footprint))
-                      ? polygonArea(footprint).toFixed(2)
-                      : "待填写"}{" "}
-                    m² · {footprint.length} 个顶点
+                    {Number.isFinite(area) ? formatDose(area) : "待填写"} m² ·{" "}
+                    {footprint.length} 个顶点
                   </p>
                 )}
                 <p className="text-xs text-slate-500">
@@ -692,21 +766,33 @@ export default function GroundwaterWorkspace() {
                 <Label htmlFor="gw-mode">释放方式</Label>
                 <select
                   id="gw-mode"
-                  value={mode}
+                  value={uniform ? "uniform" : mode}
                   disabled={locked}
                   onChange={(e) => {
-                    setMode(e.target.value as "pulse" | "continuous");
+                    const next = e.target.value;
+                    setUseFlux(next === "uniform");
+                    if (next === "pulse" || next === "continuous")
+                      setMode(next);
                     invalidate();
                   }}
                   className="mt-2 w-full border rounded-md p-2 text-sm"
                 >
-                  <option value="continuous">持续释放</option>
+                  {footprint && (
+                    <option value="uniform">均匀持续释放 · 含水层顶部</option>
+                  )}
+                  <option value="continuous">
+                    {footprint ? "按总量持续释放" : "持续释放"}
+                  </option>
                   <option value="pulse">瞬时释放</option>
                 </select>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 {sourceFields
-                  .filter(([k]) => k !== "duration" || mode === "continuous")
+                  .filter(([k]) =>
+                    uniform
+                      ? k === "x" || k === "y"
+                      : k !== "duration" || mode === "continuous",
+                  )
                   .map(([key, label]) =>
                     field(
                       `source.${key}`,
@@ -717,7 +803,32 @@ export default function GroundwaterWorkspace() {
                         : label,
                     ),
                   )}
+                {uniform && (
+                  <>
+                    {field("source.areaFlux", "释放强度（g/(m²·d)）")}
+                    {field("source.duration", "持续释放时长（d）")}
+                  </>
+                )}
               </div>
+              {uniform && (
+                <div
+                  className="mt-3 rounded-xl bg-teal-50 p-3 text-sm text-teal-950"
+                  aria-live="polite"
+                >
+                  <div className="flex justify-between">
+                    <span>每日释放总量</span>
+                    <strong>{formatDose(rate)} g/d</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>模拟期累计释放</span>
+                    <strong>{formatDose(rate * activeDays)} g</strong>
+                  </div>
+                  <p className="mt-2 text-xs">
+                    从最上层含水层顶部（模型深度 0
+                    m）直接投加，每平方米强度相同。累计量按模拟期内实际释放天数计算。
+                  </p>
+                </div>
+              )}
               {geoPoint && (
                 <div className="grid grid-cols-2 gap-3 mt-3">
                   {([0, 1] as const).map((axis) => (
@@ -808,7 +919,7 @@ export default function GroundwaterWorkspace() {
                 </details>
               )}
               <p className="text-xs text-slate-500 mt-3">
-                位置从研究范围西南角起算；深度向下为正。多边形面源在所填深度均匀释放，总量按覆盖面积分配。调整研究范围时保留源的地理位置，范围需覆盖整个源。
+                位置从研究范围西南角起算；深度向下为正。面源边缘网格按实际覆盖面积投加。调整研究范围时保留源的地理位置，范围需覆盖整个源。
               </p>
             </details>
             <details open>
@@ -819,6 +930,62 @@ export default function GroundwaterWorkspace() {
                 {fields.map(([key, label]) => field(key, label))}
               </div>
             </details>
+            <div className="mt-3 rounded-xl bg-teal-50/60 p-3">
+              <div className="flex justify-between items-center text-sm font-medium">
+                地表外围水头 · m
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={locked || !!sourceTool}
+                  onClick={() => {
+                    setView("plan");
+                    setObservationPicking(false);
+                    setShowHeads(true);
+                  }}
+                >
+                  地图编辑
+                </Button>
+              </div>
+              <p className="text-xs text-slate-600">
+                所有点使用同一高程基准。沿边线性插值，仅施加在最上层四周。深层水头自动求解。点击地图蓝色边线可加点，调整范围后点位随边界同比移动。
+              </p>
+              <div className="grid grid-cols-2 gap-2 my-3">
+                {heads.map((p) => (
+                  <label key={p.at} className="text-xs">
+                    {headName(p.at)}
+                    <div className="flex items-center">
+                      <Input
+                        type="number"
+                        step="any"
+                        disabled={locked}
+                        value={p.value}
+                        aria-label={"地表" + headName(p.at) + "固定水头（m）"}
+                        onChange={(e) =>
+                          updateHeads(
+                            heads.map((v) =>
+                              v === p ? { ...v, value: e.target.value } : v,
+                            ),
+                          )
+                        }
+                      />
+                      {!Number.isInteger(p.at * 2) && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          disabled={locked}
+                          aria-label={"删除" + headName(p.at)}
+                          onClick={() =>
+                            updateHeads(heads.filter((v) => v !== p))
+                          }
+                        >
+                          ×
+                        </Button>
+                      )}
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
             <section className="space-y-3 border-t pt-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-semibold text-sm">
@@ -843,7 +1010,10 @@ export default function GroundwaterWorkspace() {
                   className="rounded-xl border border-slate-200 p-3"
                   open={i === layer}
                 >
-                  <summary className="cursor-pointer text-sm font-medium">
+                  <summary
+                    onClick={() => setLayer(i)}
+                    className="cursor-pointer text-sm font-medium"
+                  >
                     <span
                       className="mr-2 inline-block size-2.5 rounded-sm"
                       style={{ background: soilColors[i] }}
@@ -861,7 +1031,7 @@ export default function GroundwaterWorkspace() {
                   </div>
                   <details className="mt-4">
                     <summary className="cursor-pointer text-sm text-teal-800">
-                      物性与边界水头
+                      土层物性
                     </summary>
                     <div className="mt-3 grid grid-cols-2 gap-3">
                       {layerFields
@@ -912,6 +1082,30 @@ export default function GroundwaterWorkspace() {
               </p>
             </section>
             <div className="border-t pt-4 space-y-3">
+              {headDomain &&
+                JSON.stringify(domain) !== JSON.stringify(headDomain) && (
+                  <div
+                    role="status"
+                    className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900"
+                  >
+                    研究范围已变化，水头点已按相对位置移动。请核对水头是否仍适用于新边界。
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setHeadDomain(domain)}
+                    >
+                      已核对
+                    </Button>
+                  </div>
+                )}
+              {underResolved(heads, grid === "fine") && (
+                <p
+                  role="status"
+                  className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900"
+                >
+                  相邻水头点间距小于一个网格。边界按网格面中心取值，局部变化可能无法分辨，请拉开点距或加密网格。
+                </p>
+              )}
               <Button
                 className="w-full bg-teal-700 hover:bg-teal-800"
                 disabled={locked || sourceTool !== null || !point}
@@ -1099,27 +1293,71 @@ export default function GroundwaterWorkspace() {
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={flow}
-                    onChange={(e) => setFlow(e.target.checked)}
+                    checked={showHeads}
+                    onChange={(e) => setShowHeads(e.target.checked)}
                   />
-                  水流方向箭头
+                  水头标注
                 </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    disabled={!flow}
-                    checked={flowAnimate}
-                    onChange={(e) => setFlowAnimate(e.target.checked)}
-                  />
-                  流线动画
-                </label>
-                <span className="text-xs text-slate-500">
-                  各层水平投影流向 · 动画速度为展示倍率，非实时迁移速度
-                </span>
+                {displayedResult && (
+                  <>
+                    <select
+                      className="bg-transparent"
+                      aria-label="矢量显示"
+                      value={vectors}
+                      onChange={(e) => setVectors(e.target.value)}
+                    >
+                      <option value="mass">污染物迁移</option>
+                      <option value="water">地下水流速</option>
+                      <option value="off">关闭箭头</option>
+                    </select>
+                    <select
+                      className="bg-transparent"
+                      aria-label="箭头密度"
+                      disabled={!flow}
+                      value={density}
+                      onChange={(e) => setDensity(Number(e.target.value))}
+                    >
+                      <option value={2}>稀疏</option>
+                      <option value={1}>标准</option>
+                      <option value={0}>密集</option>
+                    </select>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        disabled={!flow}
+                        checked={flowAnimate}
+                        onChange={(e) => setFlowAnimate(e.target.checked)}
+                      />
+                      动态效果
+                    </label>
+                    {flow && (
+                      <span className="text-xs text-slate-500">
+                        箭长表示本帧相对强度，暂停同步冻结。
+                        {view === "volume" && split && "橙色为层间交换。"}
+                        动画速度仅供示意。
+                      </span>
+                    )}
+                  </>
+                )}
+                {showHeads && (
+                  <span className="text-xs text-teal-800">
+                    {view === "volume"
+                      ? "切回平面编辑地表水头"
+                      : "浏览地图时点标签改水头，点蓝色边线加点（m）"}
+                  </span>
+                )}
               </div>
               {displayedResult && (
                 <div className="flex flex-wrap items-center gap-3 rounded-xl border border-sky-100 bg-white px-3 py-2">
-                  <Button size="sm" onClick={() => { setPlaying(false); window.dispatchEvent(new Event(SIMULATION_ANALYZE_EVENT)); }}>让小水滴分析本次模拟</Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setPlaying(false);
+                      window.dispatchEvent(new Event(SIMULATION_ANALYZE_EVENT));
+                    }}
+                  >
+                    让小水滴分析本次模拟
+                  </Button>
                   <Button
                     size="sm"
                     variant={observationPicking ? "default" : "outline"}
@@ -1155,7 +1393,21 @@ export default function GroundwaterWorkspace() {
                 split={split}
                 enhance={enhance}
                 flow={flow}
-                flowAnimate={flowAnimate && !ended}
+                flowAnimate={flowAnimate && playing && !ended}
+                waterVectors={vectors === "water"}
+                density={density}
+                headPoints={
+                  showHeads &&
+                  view === "plan" &&
+                  !observationPicking &&
+                  !sourceTool
+                    ? heads
+                    : undefined
+                }
+                onHeadPoint={(at) => {
+                  setPlaying(false);
+                  setEdit(heads.find((p) => p.at === at) ?? { at, value: "" });
+                }}
                 gap={gap}
                 opacity={opacity}
                 solo={solo}
@@ -1316,10 +1568,10 @@ export default function GroundwaterWorkspace() {
                 平面：所选土层的孔隙水体积加权平均浓度，不是所有土层的合计；三维：同一次计算中各层内部的浓度分布。土层拆分仅改变展示位置。
               </p>
               <p>
-                水流边界：西、东侧固定水头；南、北侧及顶部、底部不透水。内部土层交界允许水流和溶质交换，按各层渗透系数与厚度计算通量。
+                水流边界：地表外围一组固定水头，按最上层四周网格面中心插值。深层四周及模型顶底均无通量。内部土层交界允许水流和溶质交换，按各层渗透系数与厚度计算通量。
               </p>
               <p>
-                溶质边界：西、东侧外部浓度为零，流出和弥散流失计入质量收支；其余外边界零通量。当前采用饱和稳态水流、保守溶质、对角弥散近似；不包含非饱和入渗、吸附和降解。
+                溶质边界：最上层四周外部浓度为零，流出和弥散流失计入质量收支；其余外边界零通量。当前采用饱和稳态水流、保守溶质、对角弥散近似；不包含非饱和入渗、吸附和降解。
               </p>
               <p>
                 演示参数用于观察迁移，并非当地实测地层。实际场地预测需现场参数和校准。
@@ -1328,6 +1580,69 @@ export default function GroundwaterWorkspace() {
           </details>
         </div>
       </div>
+      <Dialog
+        open={!!edit}
+        onOpenChange={(open) => {
+          if (!open) setEdit(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogTitle>
+            地表外围 · {edit && headName(edit.at)}固定水头
+          </DialogTitle>
+          <DialogDescription>
+            输入统一高程基准下的水头（m）。沿边界顺时针线性插值，模拟期间保持不变。
+          </DialogDescription>
+          {edit && (
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveHead();
+              }}
+            >
+              <Input
+                autoFocus
+                required
+                aria-label="水头（m）"
+                type="number"
+                step="any"
+                value={edit.value}
+                onChange={(e) => setEdit({ ...edit, value: e.target.value })}
+              />
+              <div className="flex gap-2 justify-end">
+                {!Number.isInteger(edit.at * 2) &&
+                  heads.some((p) => p.at === edit.at) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => saveHead(true)}
+                    >
+                      删除加点
+                    </Button>
+                  )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEdit(null)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={
+                    locked ||
+                    !edit.value.trim() ||
+                    !Number.isFinite(Number(edit.value))
+                  }
+                >
+                  保存
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </main>
   );
 }

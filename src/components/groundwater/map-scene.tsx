@@ -1,10 +1,17 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  boundaryXY,
+  headName,
+  snapBoundary,
+  type HeadDraft,
+} from "@/lib/groundwater/boundary";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { mapKey, mapSecurityCode } from "@/lib/groundwater/map-config";
 import { type Simulation } from "@/lib/groundwater/model";
 import {
+  toLocal,
   toGeographic,
   type MapDomain,
   type Point,
@@ -95,6 +102,10 @@ export interface SceneProps {
   enhance: boolean;
   flow: boolean;
   flowAnimate: boolean;
+  waterVectors?: boolean;
+  density?: number;
+  headPoints?: HeadDraft[];
+  onHeadPoint?: (at: number) => void;
   gap: number;
   opacity: number;
   solo: boolean;
@@ -110,8 +121,15 @@ export interface SceneProps {
   reportPicking?: boolean;
   exportToken?: string;
   onReportPick?: (point: Point) => void;
-  onReportPlaces?: (data: { places: ReportPlace[]; status: "complete" | "unavailable" }) => void;
-  onReportImage?: (data: { token: string; dataUrl?: string; error?: string }) => void;
+  onReportPlaces?: (data: {
+    places: ReportPlace[];
+    status: "complete" | "unavailable";
+  }) => void;
+  onReportImage?: (data: {
+    token: string;
+    dataUrl?: string;
+    error?: string;
+  }) => void;
   onLayerSelect?: (id: number) => void;
 }
 export default function MapScene(props: SceneProps) {
@@ -190,6 +208,34 @@ export default function MapScene(props: SceneProps) {
         const mt = new A.MouseTool(m);
         mouse.current = mt;
         m.on("click", (e) => {
+          const active = state.current;
+          if (
+            toolRef.current === "navigate" &&
+            active.headPoints &&
+            !active.disabled &&
+            !active.observationPicking
+          ) {
+            const domain = active.domain;
+            const p = toLocal([e.lnglat.getLng(), e.lnglat.getLat()], domain);
+            const hit = snapBoundary(p, domain);
+            const metresPerPixel =
+              (156543.03 * Math.cos((domain.latitude * Math.PI) / 180)) /
+              2 ** m.getZoom();
+            if (
+              hit.distance <=
+              Math.min(
+                metresPerPixel * 10,
+                Math.min(domain.length, domain.width) * 0.05,
+              )
+            ) {
+              const close = active.headPoints.find((pt) => {
+                const [x, y] = boundaryXY(pt.at, domain);
+                return Math.hypot(x - p[0], y - p[1]) <= metresPerPixel * 5;
+              });
+              active.onHeadPoint?.(close?.at ?? hit.at);
+            }
+            return;
+          }
           if (toolRef.current === "point" && !state.current.disabled) {
             state.current.onSelect([[e.lnglat.getLng(), e.lnglat.getLat()]]);
             toolRef.current = "navigate";
@@ -237,6 +283,7 @@ export default function MapScene(props: SceneProps) {
   }, []);
   const d = props.domain,
     structuralKey = JSON.stringify(props.strata),
+    headsKey = JSON.stringify(props.headPoints),
     sourceKey = JSON.stringify([props.point, props.footprint]);
   useEffect(() => {
     if (!ready || !map.current || !overlay.current) return;
@@ -340,6 +387,36 @@ export default function MapScene(props: SceneProps) {
     });
     m.add(outline);
     geometry.current.push(outline);
+    if (tool === "navigate")
+      for (const p of state.current.headPoints ?? []) {
+        const badge = document.createElement("button");
+        badge.type = "button";
+        badge.disabled = disabled;
+        badge.textContent =
+          headName(p.at) +
+          " " +
+          (p.value.trim() ? Number(Number(p.value).toFixed(3)) + "m" : "＋");
+        badge.style.cssText =
+          "white-space:nowrap;border:1px solid #0e7490;background:white;color:#155e75;font:600 12px sans-serif;padding:4px 7px;border-radius:8px;box-shadow:0 2px 5px #164e6329;cursor:pointer";
+        const marker = new A.Marker({
+          position: toGeographic(boundaryXY(p.at, d), d),
+          content: badge,
+          anchor: "center",
+          bubble: false,
+          zIndex: 110,
+        });
+        marker.on("click", () => {
+          const current = state.current;
+          if (
+            !current.disabled &&
+            current.headPoints &&
+            toolRef.current === "navigate"
+          )
+            current.onHeadPoint?.(p.at);
+        });
+        m.add(marker);
+        geometry.current.push(marker);
+      }
     if (footprint?.length && footprint.every((p) => p.every(Number.isFinite))) {
       const area = new A.Polygon({
         path: footprint.map((p) => toGeographic(p, d)),
@@ -377,6 +454,8 @@ export default function MapScene(props: SceneProps) {
     d.length,
     d.width,
     sourceKey,
+    headsKey,
+    tool,
     props.disabled,
     props.observationPicking,
   ]);

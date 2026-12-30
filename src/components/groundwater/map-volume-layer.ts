@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { layerFlowPaths } from "@/lib/groundwater/flow";
+import { layerVectors } from "@/lib/groundwater/flow";
 import type { CustomCoords, SceneProps } from "./map-scene";
 import { toGeographic, type Point } from "@/lib/groundwater/geometry";
 import { rgb } from "@/lib/groundwater/model";
@@ -101,15 +101,7 @@ export function attachGroundwaterScene(
   const depths = layerDepths(initial.strata),
     total = depths.at(-1)?.bottom ?? 0;
   const layers = depths.map((l, i) => {
-    const flowGroup = new THREE.Group();
-    const paths: Array<{
-      curve: THREE.CatmullRomCurve3;
-      arrows: THREE.Mesh<THREE.ConeGeometry, THREE.MeshBasicMaterial>[];
-      speed: number;
-    }> = [];
-    const clipPlane = new THREE.Plane(new THREE.Vector3(0, -ySign, 0), 0);
     const group = new THREE.Group();
-    group.add(flowGroup);
     scene.add(group);
     const box = new THREE.Mesh(
       new THREE.BoxGeometry(width, height, Math.max(0.01, l.thickness)),
@@ -185,9 +177,6 @@ export function attachGroundwaterScene(
     host.appendChild(label);
     return {
       group,
-      flowGroup,
-      paths,
-      clipPlane,
       box,
       edges,
       plane,
@@ -209,94 +198,140 @@ export function attachGroundwaterScene(
   observationLabel.setAttribute("aria-label", "虚拟观测点M1");
   observationLabel.style.display = "none";
   host.appendChild(observationLabel);
-  let flowKey = "",
-    flowPhase = 0,
+  // Project short local arrows through the same camera as the plume. Screen
+  // spacing limits crowding without altering the numerical field.
+  const arrows = document.createElement("canvas");
+  arrows.className = "absolute inset-0 w-full h-full pointer-events-none";
+  host.insertBefore(arrows, renderer.domElement.nextSibling);
+  const ctx = arrows.getContext("2d");
+  let flowPhase = 0,
     lastAnimation = performance.now(),
-    lastPaint = 0,
-    maxFlowSpeed = 1;
-  function clearFlow() {
-    layers.forEach((l) => {
-      l.flowGroup.traverse((o) => {
-        if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
-          o.geometry.dispose();
-          const ms = Array.isArray(o.material) ? o.material : [o.material];
-          ms.forEach((m) => m.dispose());
-        }
-      });
-      l.flowGroup.clear();
-      l.paths.length = 0;
-    });
-  }
-  function rebuildFlow() {
+    lastPaint = 0;
+  let vectors: Float32Array = new Float32Array();
+  const projected = new THREE.Vector3();
+  function drawVectors() {
+    if (!ctx) return;
+    const w = host.clientWidth,
+      h = host.clientHeight,
+      scale = renderer.getPixelRatio();
+    if (
+      arrows.width !== Math.round(w * scale) ||
+      arrows.height !== Math.round(h * scale)
+    ) {
+      arrows.width = Math.round(w * scale);
+      arrows.height = Math.round(h * scale);
+    }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, w, h);
     const r = state.result;
-    if (!r) return;
-    const key = JSON.stringify(r.scenario);
-    if (key === flowKey) return;
-    flowKey = key;
-    clearFlow();
-    const data = layers.map((_, i) => layerFlowPaths(r, i));
-    maxFlowSpeed = Math.max(1e-9, ...data.flat().map((p) => p.speed));
-    data.forEach((paths, i) =>
-      paths.forEach((p) => {
-        const l = layers[i];
-        const points = p.points.map(
-          ([x, y]) =>
-            new THREE.Vector3(
-              corners[0][0] + (xSign * width * x) / d.length,
-              corners[0][1] + (ySign * height * y) / d.width,
-              0.65,
-            ),
-        );
-        const curve = new THREE.CatmullRomCurve3(points);
-        const trail = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(points),
-          new THREE.LineBasicMaterial({
-            color: 0x147d9b,
-            transparent: true,
-            opacity: 0.38,
-            depthWrite: false,
-            depthTest: false,
-            clippingPlanes: [l.clipPlane],
-          }),
-        );
-        trail.renderOrder = 8;
-        l.flowGroup.add(trail);
-        const arrows = [0, 1].map(() => {
-          const length = Math.min(width, height) * 0.035;
-          const arrow = new THREE.Mesh(
-            new THREE.ConeGeometry(length * 0.25, length, 8),
-            new THREE.MeshBasicMaterial({
-              color: 0x007b99,
-              depthWrite: false,
-              depthTest: false,
-              clippingPlanes: [l.clipPlane],
-            }),
-          );
-          arrow.renderOrder = 9;
-          l.flowGroup.add(arrow);
-          return arrow;
-        });
-        l.paths.push({ curve, arrows, speed: p.speed });
-      }),
-    );
-  }
-  const arrowUp = new THREE.Vector3(0, 1, 0);
-  function moveArrows() {
-    layers.forEach((l) => {
-      if (!l.flowGroup.visible || !l.group.visible) return;
-      l.paths.forEach((p, i) =>
-        p.arrows.forEach((a, j) => {
-          const phase =
-            (flowPhase * 0.1 * (p.speed / maxFlowSpeed) + j * 0.5 + i * 0.11) %
-            1;
-          a.position.copy(p.curve.getPointAt(phase));
-          a.quaternion.setFromUnitVectors(
-            arrowUp,
-            p.curve.getTangentAt(phase).normalize(),
-          );
-        }),
-      );
-    });
+    if (!state.flow || !r || !vectors.length) return;
+    const project = (u: number, v: number, z: number): Point => {
+      projected
+        .set(
+          corners[0][0] + xSign * width * u,
+          corners[0][1] + ySign * height * v,
+          z,
+        )
+        .project(camera);
+      return [((projected.x + 1) * w) / 2, ((1 - projected.y) * h) / 2];
+    };
+    const step = [12, 21, 34][state.density ?? 1];
+    const occupied = new Set<string>();
+    const size = r.nx * r.ny;
+    let peak = 0,
+      verticalPeak = 0;
+    for (let a = 0; a < vectors.length; a += 3) {
+      peak = Math.max(peak, Math.hypot(vectors[a], vectors[a + 1]));
+      verticalPeak = Math.max(verticalPeak, Math.abs(vectors[a + 2]));
+    }
+    function glyph(
+      c: CanvasRenderingContext2D,
+      p: Point,
+      end: Point,
+      ratio: number,
+      vertical = false,
+    ) {
+      if (ratio < 0.002 || !Number.isFinite(ratio)) return;
+      const [x, y] = p;
+      if (
+        x < 0 ||
+        x > w ||
+        y < 0 ||
+        y > h ||
+        Math.hypot(end[0] - x, end[1] - y) < 0.01
+      )
+        return;
+      const key = Math.floor(x / step) + ":" + Math.floor(y / step);
+      if (occupied.has(key)) return;
+      occupied.add(key);
+      const strength = Math.pow(ratio, 0.35);
+      const length = Math.min(28, step * 0.93) * (0.48 + 0.52 * strength);
+      const phase = (flowPhase * (0.6 + 0.45 * strength)) % 1;
+      c.save();
+      c.translate(x, y);
+      c.rotate(Math.atan2(end[1] - y, end[0] - x));
+      c.translate(state.flowAnimate ? (phase - 0.5) * step * 0.34 : 0, 0);
+      c.scale(length / 20, length / 20);
+      c.beginPath();
+      c.moveTo(-10, -1.7);
+      c.lineTo(1, -1.7);
+      c.lineTo(1, -5.2);
+      c.lineTo(10, 0);
+      c.lineTo(1, 5.2);
+      c.lineTo(1, 1.7);
+      c.lineTo(-10, 1.7);
+      c.closePath();
+      c.lineWidth = 1.35;
+      c.lineJoin = "round";
+      c.strokeStyle = "#12314a";
+      c.fillStyle = vertical ? "#ffa52b" : "#ffffff";
+      c.fill();
+      c.stroke();
+      c.restore();
+    }
+    for (const l of layers) {
+      if (!l.group.visible) continue;
+      const z = l.group.position.z;
+      const below = layers[l.index + 1];
+      for (let j = 0; j < r.ny; j++)
+        for (let i = 0; i < r.nx; i++) {
+          const u = (i + 0.5) / r.nx,
+            v = (j + 0.5) / r.ny;
+          if (v > state.cut / 100) continue;
+          const a = (size * l.index + j * r.nx + i) * 3;
+          const x = vectors[a],
+            y = vectors[a + 1],
+            down = vectors[a + 2],
+            speed = Math.hypot(x, y);
+          if (peak > 1e-12 && speed > 0.002 * peak) {
+            glyph(
+              ctx,
+              project(u, v, z),
+              project(u + x / speed / r.nx, v + y / speed / r.ny, z),
+              speed / peak,
+            );
+          }
+          if (
+            state.mode === "volume" &&
+            state.split &&
+            below?.group.visible &&
+            verticalPeak > 1e-12 &&
+            Math.abs(down) > verticalPeak * 0.025 &&
+            !(i % 4 || j % 4)
+          ) {
+            const top = z - depths[l.index].thickness,
+              bottom = below.group.position.z;
+            if (top > bottom)
+              glyph(
+                ctx,
+                project(u, v, (top + bottom) / 2),
+                project(u, v, down > 0 ? bottom : top),
+                Math.abs(down) / verticalPeak,
+                true,
+              );
+          }
+        }
+    }
   }
 
   function render() {
@@ -360,7 +395,7 @@ export function attachGroundwaterScene(
       observationLabel.textContent = `M1 · ${Number(observation.depth.toFixed(2))} m`;
     }
     observationLabel.style.display = showObservation ? "block" : "none";
-    moveArrows();
+    drawVectors();
     renderer.render(scene, camera);
   }
   function animate(now: number) {
@@ -384,16 +419,16 @@ export function attachGroundwaterScene(
     render();
     if (
       moving ||
-      (state.result &&
-        state.flow &&
-        state.flowAnimate &&
-        layers.some((l) => l.group.visible && l.paths.length))
+      (state.result && state.flow && state.flowAnimate && vectors.length > 0)
     )
       animation = requestAnimationFrame(animate);
   }
   function update(next: SceneProps) {
     state = next;
-    rebuildFlow();
+    vectors =
+      next.result && next.flow
+        ? layerVectors(next.result, next.frame, !!next.waterVectors)
+        : new Float32Array();
     const r = next.result,
       frame = next.frame,
       isVolume = next.mode === "volume",
@@ -402,8 +437,6 @@ export function attachGroundwaterScene(
       const active =
         (next.visible[i] ?? true) && (!next.solo || i === next.layer);
       l.group.visible = isVolume ? active : i === next.layer;
-      l.flowGroup.visible = next.flow && !!r;
-      l.clipPlane.constant = ySign * corners[0][1] + height * cut;
       l.box.visible = l.edges.visible = isVolume;
       l.box.material.opacity =
         (next.opacity / 100) * (i === next.layer ? 1 : 0.65);
@@ -584,6 +617,7 @@ export function attachGroundwaterScene(
           ms.forEach((m) => m.dispose());
         }
       });
+      arrows.remove();
       observationLabel.remove();
       renderer.dispose();
       renderer.domElement.remove();

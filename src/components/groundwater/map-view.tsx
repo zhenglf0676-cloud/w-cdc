@@ -29,6 +29,8 @@ export default function MapView(props: SceneProps) {
         points?: Point[];
         id?: number;
         tool?: SourceTool;
+        at?: number;
+        layer?: number;
         observation?: ObservationPoint;
         point?: Point;
         places?: ReportPlace[];
@@ -40,6 +42,17 @@ export default function MapView(props: SceneProps) {
       if (m.type === "groundwater-scene-ready") {
         setConnected(true);
         setGeneration((n) => n + 1);
+      } else if (
+        m.type === "groundwater-head" &&
+        current.current.headPoints &&
+        !current.current.disabled &&
+        m.layer === current.current.layer &&
+        typeof m.at === "number" &&
+        Number.isFinite(m.at) &&
+        m.at >= 0 &&
+        m.at < 4
+      ) {
+        current.current.onHeadPoint?.(m.at);
       } else if (
         m.type === "groundwater-source" &&
         !current.current.disabled &&
@@ -121,6 +134,7 @@ export default function MapView(props: SceneProps) {
   useEffect(() => {
     if (!connected) return;
     const {
+      onHeadPoint,
       onSelect,
       onPick,
       onLayerSelect,
@@ -130,6 +144,7 @@ export default function MapView(props: SceneProps) {
       onReportImage,
       ...data
     } = props;
+    void onHeadPoint;
     void onSelect;
     void onPick;
     void onLayerSelect;
