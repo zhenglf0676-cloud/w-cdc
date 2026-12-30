@@ -1,3 +1,4 @@
+import { validControls } from "./boundary";
 import { z } from "zod";
 import { polygonArea, isSimplePolygon } from "./geometry";
 const positive = z.number().finite().positive();
@@ -10,12 +11,21 @@ export const layerSchema = z.object({
   alphaL: z.number().finite().min(0).max(1000),
   alphaH: z.number().finite().min(0).max(1000),
   alphaV: z.number().finite().min(0).max(1000),
-  headLeft: z.number().finite(),
-  headRight: z.number().finite(),
+  // Accepted only for scenarios saved before surface controls were introduced.
+  headLeft: z.number().finite().optional(),
+  headRight: z.number().finite().optional(),
 });
 export const scenarioSchema = z
   .object({
     version: z.literal(1),
+    surfaceBoundary: z
+      .array(z.object({ at: z.number().finite(), head: z.number().finite() }))
+      .min(8)
+      .refine(
+        validControls,
+        "请保留四角与四边中点，并按顺时针排列不重复的水头点",
+      )
+      .optional(),
     grid: z.enum(["standard", "fine"]).optional(),
     length: positive.min(20).max(5000),
     width: positive.min(20).max(5000),
@@ -29,7 +39,8 @@ export const scenarioSchema = z
       y: z.number().finite().min(0),
       depth: z.number().finite().min(0),
       mode: z.enum(["pulse", "continuous"]),
-      amount: positive.max(1e12),
+      amount: positive.max(1e12), // total g (pulse) or g/d (continuous)
+      areaFlux: positive.optional(), // g/(m²·d), uniform at the top of the aquifer
       duration: positive.max(3650),
       footprint: z
         .array(z.tuple([z.number().finite(), z.number().finite()]))
@@ -39,7 +50,32 @@ export const scenarioSchema = z
     }),
   })
   .superRefine((s, ctx) => {
+    if (
+      !s.surfaceBoundary &&
+      s.layers.some(
+        (l) => l.headLeft === undefined || l.headRight === undefined,
+      )
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["surfaceBoundary"],
+        message: "请填写地表外围固定水头",
+      });
     const p = s.source.footprint;
+    const { areaFlux, amount, mode, depth } = s.source;
+    if (
+      areaFlux !== undefined &&
+      (!p ||
+        mode !== "continuous" ||
+        depth !== 0 ||
+        Math.abs(amount - areaFlux * polygonArea(p)) > 1e-9 * amount)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["source", "areaFlux"],
+        message:
+          "均匀面源须从含水层顶部持续释放，日总量应等于面积乘以释放强度。",
+      });
     if (
       p &&
       (!isSimplePolygon(p) ||
@@ -75,6 +111,8 @@ export interface Cell {
 export interface Snapshot {
   day: number;
   concentration: Float32Array;
+  // Per stratum: horizontal mass fluxes and downward flux through its base, g/m²/d.
+  flux?: Float32Array;
   mass: number;
   injected: number;
   exited: number;
@@ -86,6 +124,7 @@ export interface Simulation {
   nz: number;
   cells: Cell[];
   heads: Float64Array;
+  interfaceFlow?: Float32Array;
   velocities: Float32Array; // x east, y north, z down, m/d
   frames: Snapshot[];
   max: number;

@@ -1,3 +1,4 @@
+import { boundaryHead } from "./boundary";
 import { overlapArea } from "./geometry";
 import {
   scenarioSchema,
@@ -31,6 +32,10 @@ export function simulate(
     heads = new Float64Array(nx * ny * nz),
     edges: Edge[] = [];
   const idx = (i: number, j: number, k: number) => (k * ny + j) * nx + i;
+  // Solve relative to a common datum to prevent roundoff from creating
+  // apparent flow when all controls specify the same elevation.
+  const boundary = s.surfaceBoundary;
+  const datum = boundary?.[0].head ?? 0;
   let top = 0;
   for (let k = 0; k < nz; k++) {
     const layer = Math.floor(k / 3),
@@ -49,8 +54,12 @@ export function simulate(
           layer,
           pore: dx * dy * dz * l.porosity,
         });
-        heads[idx(i, j, k)] =
-          l.headLeft + ((l.headRight - l.headLeft) * x) / s.length;
+        heads[idx(i, j, k)] = boundary
+          ? (boundaryHead(boundary, 3 + (j + 0.5) / ny) - datum) *
+              (1 - x / s.length) +
+            ((boundaryHead(boundary, 2 - (j + 0.5) / ny) - datum) * x) /
+              s.length
+          : l.headLeft! - datum + ((l.headRight! - l.headLeft!) * x) / s.length;
       }
   }
   const n = cells.length,
@@ -64,6 +73,10 @@ export function simulate(
     a: number;
     g: number;
     head: number;
+    axis: 0 | 1;
+    sign: number;
+    area: number;
+    half: number;
     q: number;
     dispersion: number;
   }> = [];
@@ -109,13 +122,41 @@ export function simulate(
           diag[a] += g;
           diag[b] += g;
         }
-        if (i === 0 || i === nx - 1) {
-          const g = (l.kh * dy * c.dz) / (dx / 2),
-            head = i === 0 ? l.headLeft : l.headRight;
-          boundaries.push({ a, g, head, q: 0, dispersion: 0 });
+        // The uppermost geological stratum alone exchanges water through
+        // lateral faces. Lower layers communicate internally, never via
+        // externally imposed head or solute sinks on their perimeter.
+        if (boundary && c.layer !== 0) continue;
+        // Constant head at each external face centre, half-cell resistance.
+        const face = (axis: 0 | 1, sign: number, at: number) => {
+          const head =
+            (boundary
+              ? boundaryHead(boundary, at)
+              : sign < 0
+                ? l.headLeft!
+                : l.headRight!) - datum;
+          const area = c.dz * (axis === 0 ? dy : dx);
+          const half = (axis === 0 ? dx : dy) / 2;
+          const g = (l.kh * area) / half;
+          boundaries.push({
+            a,
+            g,
+            head,
+            axis,
+            sign,
+            area,
+            half,
+            q: 0,
+            dispersion: 0,
+          });
           diag[a] += g;
           rhs[a] += g * head;
-        }
+        };
+        const u = (i + 0.5) / nx,
+          v = (j + 0.5) / ny;
+        if (!i) face(0, -1, 3 + v);
+        if (i === nx - 1) face(0, 1, 2 - v);
+        if (boundary && !j) face(1, -1, 3 - u);
+        if (boundary && j === ny - 1) face(1, 1, u);
       }
   let residual = Infinity;
   for (let iteration = 0; iteration < 12000; iteration++) {
@@ -147,10 +188,20 @@ export function simulate(
       counts[a][e.axis]++;
     }
   }
+  for (const b of boundaries) {
+    b.q = b.g * (heads[b.a] - b.head);
+    if (Math.abs(b.q) < 1e-12) b.q = 0;
+    if (boundary) {
+      speed[b.a][b.axis] += (b.sign * b.q) / b.area;
+      counts[b.a][b.axis]++;
+    }
+  }
   const velocities = new Float32Array(n * 3);
   const d = cells.map((c, a) => {
     const l = s.layers[c.layer],
-      v = speed[a].map((q, k) => q / Math.max(1, counts[a][k]) / l.porosity),
+      v = speed[a].map(
+        (q, k) => q / (boundary ? 2 : Math.max(1, counts[a][k])) / l.porosity,
+      ),
       norm = Math.hypot(...v);
     velocities.set(v, a * 3);
     return v.map(
@@ -161,12 +212,15 @@ export function simulate(
           (norm ? (x * x) / norm : 0),
     );
   });
+  const interfaceFlow = new Float32Array(n / 3);
   const rate = new Float64Array(n);
   for (const e of edges) {
     const ca = cells[e.a],
       cb = cells[e.b],
       la = s.layers[ca.layer],
       lb = s.layers[cb.layer];
+    if (ca.layer !== cb.layer)
+      interfaceFlow[ca.layer * nx * ny + (e.a % (nx * ny))] = e.q / e.area;
     const ka = la.porosity * d[e.a][e.axis],
       kb = lb.porosity * d[e.b][e.axis];
     e.dispersion =
@@ -181,9 +235,7 @@ export function simulate(
   for (const b of boundaries) {
     const c = cells[b.a],
       l = s.layers[c.layer];
-    b.q = b.g * (heads[b.a] - b.head);
-    if (Math.abs(b.q) < 1e-12) b.q = 0;
-    b.dispersion = (dy * c.dz * l.porosity * d[b.a][0]) / (dx / 2);
+    b.dispersion = (b.area * l.porosity * d[b.a][b.axis]) / b.half;
     rate[b.a] += Math.max(0, b.q) + b.dispersion;
   }
   let stable = s.days / 60;
@@ -235,7 +287,10 @@ export function simulate(
         }
       }
     if (!area) throw new Error("面源未覆盖计算区域，请重新选择。");
-    for (const cell of sources) cell.weight /= area;
+    // For uniform flux retain actual overlap in m². Legacy inputs and
+    // instantaneous pulses supply a total, so their weights must sum to one.
+    if (s.source.areaFlux === undefined)
+      for (const cell of sources) cell.weight /= area;
   } else sources.push({ id: source, weight: 1 });
   let injected = 0,
     exited = 0,
@@ -246,10 +301,32 @@ export function simulate(
     injected = s.source.amount;
   }
   const frames: Snapshot[] = [];
+  function transport(e: Edge, a: number, b: number) {
+    return e.q * (e.q >= 0 ? a : b) + e.dispersion * (a - b);
+  }
+  // Average the two horizontal faces and three equal-thickness subcells.
+  const plane = nx * ny;
+  const offset = (a: number) => 3 * (cells[a].layer * plane + (a % plane));
   function save(day: number) {
     const concentration = Float32Array.from(mass, (m, a) => m / cells[a].pore);
     for (const v of concentration) max = Math.max(max, v);
+    const flux = new Float32Array(n);
+    for (const e of edges) {
+      const j = transport(e, concentration[e.a], concentration[e.b]) / e.area;
+      if (e.axis === 2) {
+        if (cells[e.a].layer !== cells[e.b].layer) flux[offset(e.a) + 2] = j;
+      } else {
+        flux[offset(e.a) + e.axis] += j / 6;
+        flux[offset(e.b) + e.axis] += j / 6;
+      }
+    }
+    for (const b of boundaries) {
+      flux[offset(b.a) + b.axis] +=
+        (b.sign * (Math.max(0, b.q) + b.dispersion) * concentration[b.a]) /
+        (6 * b.area);
+    }
     frames.push({
+      flux,
       day,
       concentration,
       mass: mass.reduce((a, b) => a + b, 0),
@@ -267,7 +344,7 @@ export function simulate(
       for (const e of edges) {
         const a = mass[e.a] / cells[e.a].pore,
           b = mass[e.b] / cells[e.b].pore;
-        const flux = (e.q * (e.q >= 0 ? a : b) + e.dispersion * (a - b)) * dt;
+        const flux = transport(e, a, b) * dt;
         delta[e.a] -= flux;
         delta[e.b] += flux;
       }
@@ -279,9 +356,14 @@ export function simulate(
         exited += out;
       }
       if (s.source.mode === "continuous" && t < s.source.duration) {
-        const add = s.source.amount * dt;
-        for (const cell of sources) delta[cell.id] += add * cell.weight;
-        injected += add;
+        const add = (s.source.areaFlux ?? s.source.amount) * dt;
+        let delivered = 0;
+        for (const cell of sources) {
+          const dose = add * cell.weight;
+          delta[cell.id] += dose;
+          delivered += dose;
+        }
+        injected += delivered;
       }
       for (let a = 0; a < n; a++) {
         mass[a] += delta[a];
@@ -293,6 +375,7 @@ export function simulate(
     save(target);
     progress(f / 60);
   }
+  if (datum) for (let i = 0; i < n; i++) heads[i] += datum;
   return {
     scenario: s,
     nx,
@@ -301,6 +384,7 @@ export function simulate(
     cells,
     heads,
     velocities,
+    interfaceFlow,
     frames,
     max,
     flowResidual: residual,
