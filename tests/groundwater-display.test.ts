@@ -72,8 +72,9 @@ test("layer cloud averages preserve layer mass and picking clamps at every edge"
 });
 
 test("enhanced color scale preserves numeric labels and does not alter concentration data", async () => {
-  const { concentrationFraction, concentrationTick } =
-    await import("../src/lib/groundwater/display");
+  const { concentrationFraction, concentrationTick } = await import(
+    "../src/lib/groundwater/display"
+  );
   for (const enhanced of [false, true])
     for (const value of [0, 0.001, 0.1, 1, 10]) {
       const fraction = concentrationFraction(value, 10, enhanced);
@@ -88,7 +89,7 @@ test("enhanced color scale preserves numeric labels and does not alter concentra
 });
 
 test("flow arrows follow the solved gradient, reverse correctly, and disappear at zero flow", async () => {
-  const { layerFlowPaths } = await import("../src/lib/groundwater/flow");
+  const { layerVectors } = await import("../src/lib/groundwater/flow");
   for (const sign of [1, -1, 0]) {
     const s = structuredClone(example);
     s.days = 1;
@@ -101,17 +102,11 @@ test("flow arrows follow the solved gradient, reverse correctly, and disappear a
       headRight: 30 - sign * 3,
     }));
     const r = simulate(s),
-      paths = layerFlowPaths(r, 0);
+      vectors = layerVectors(r, 0, true);
     assert.ok(r.velocities.every(Number.isFinite));
-    if (!sign) {
-      assert.equal(paths.length, 0);
-      continue;
-    }
-    assert.ok(paths.length > 0);
-    for (const p of paths) {
-      assert.ok(sign * (p.points.at(-1)![0] - p.points[0][0]) > 0);
-      for (const [x, y] of p.points)
-        assert.ok(x >= 0 && x <= s.length && y >= 0 && y <= s.width);
+    for (let i = 0; i < vectors.length; i += 3) {
+      assert.ok(Math.abs(vectors[i] - (sign * 5 * 3) / 240 / 0.28) < 1e-6);
+      assert.ok(Math.abs(vectors[i + 1]) < 1e-6);
     }
     assert.ok(Math.abs(r.velocities[0] - (sign * 5 * 3) / 240 / 0.28) < 1e-6);
   }
