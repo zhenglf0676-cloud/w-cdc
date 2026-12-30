@@ -42,6 +42,12 @@ export const scenarioSchema = z
       amount: positive.max(1e12), // total g (pulse) or g/d (continuous)
       areaFlux: positive.optional(), // g/(m²·d), uniform at the top of the aquifer
       duration: positive.max(3650),
+      schedule: z
+        .object({
+          formula: z.string().trim().min(1).max(256),
+          startHour: z.number().finite().min(0).lt(24),
+        })
+        .optional(),
       footprint: z
         .array(z.tuple([z.number().finite(), z.number().finite()]))
         .min(3)

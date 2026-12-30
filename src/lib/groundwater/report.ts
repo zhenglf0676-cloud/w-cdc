@@ -38,7 +38,7 @@ export const simulationContextSchema = z
                   .strict(),
               )
               .min(1)
-              .max(61),
+              .max(241),
           })
           .strict(),
       )
@@ -50,7 +50,7 @@ export const simulationContextSchema = z
     if (c.endArea > c.everArea) fail("结束范围不能超过全期范围。");
     if (c.points.length > 3) return;
     for (const p of c.points) {
-      if (p.samples.length < 1 || p.samples.length > 61) continue;
+      if (p.samples.length < 1 || p.samples.length > 241) continue;
       if (
         p.samples.some(
           (v, i) => v.day > c.days || (i > 0 && v.day <= p.samples[i - 1].day),

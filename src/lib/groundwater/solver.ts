@@ -1,3 +1,4 @@
+import { releaseProfile } from "./release";
 import { boundaryHead } from "./boundary";
 import { overlapArea } from "./geometry";
 import {
@@ -28,6 +29,17 @@ export function simulate(
     nz = s.layers.length * 3,
     dx = s.length / nx,
     dy = s.width / ny;
+  const profile =
+    s.source.mode === "continuous" && s.source.schedule
+      ? releaseProfile(
+          s.source.schedule,
+          s.days,
+          s.source.duration,
+          s.source.amount,
+        )
+      : null;
+  const frameCount = profile?.frameCount ?? 60;
+  let nextSwitch = 1;
   const cells: Cell[] = [],
     heads = new Float64Array(nx * ny * nz),
     edges: Edge[] = [];
@@ -241,7 +253,7 @@ export function simulate(
   let stable = s.days / 60;
   for (let a = 0; a < n; a++)
     if (rate[a] > 0) stable = Math.min(stable, (0.8 * cells[a].pore) / rate[a]);
-  if (s.days / stable > 150000)
+  if (s.days / stable + (profile?.switches.length ?? 0) > 150000)
     throw new Error(
       "当前参数需要过多时间步，请缩短模拟时长、降低流速或弥散度。",
     );
@@ -335,10 +347,15 @@ export function simulate(
     });
   }
   save(0);
-  for (let f = 1; f <= 60; f++) {
-    const target = (s.days * f) / 60;
+  for (let f = 1; f <= frameCount; f++) {
+    const target = (s.days * f) / frameCount;
     while (t < target - 1e-10) {
       let dt = Math.min(stable, target - t);
+      if (profile) {
+        while (profile.switches[nextSwitch] / 24 <= t + 1e-12) nextSwitch++;
+        if (nextSwitch < profile.switches.length)
+          dt = Math.min(dt, profile.switches[nextSwitch] / 24 - t);
+      }
       if (t < s.source.duration) dt = Math.min(dt, s.source.duration - t);
       delta.fill(0);
       for (const e of edges) {
@@ -356,7 +373,11 @@ export function simulate(
         exited += out;
       }
       if (s.source.mode === "continuous" && t < s.source.duration) {
-        const add = (s.source.areaFlux ?? s.source.amount) * dt;
+        const dose = profile
+          ? (profile.cumulative((t + dt) * 24) - profile.cumulative(t * 24)) /
+            s.source.amount
+          : dt;
+        const add = (s.source.areaFlux ?? s.source.amount) * dose;
         let delivered = 0;
         for (const cell of sources) {
           const dose = add * cell.weight;
@@ -373,7 +394,7 @@ export function simulate(
       t += dt;
     }
     save(target);
-    progress(f / 60);
+    progress(f / frameCount);
   }
   if (datum) for (let i = 0; i < n; i++) heads[i] += datum;
   return {
