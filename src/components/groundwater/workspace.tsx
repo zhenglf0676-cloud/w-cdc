@@ -1,4 +1,8 @@
 "use client";
+import { demos, demoScenario } from "@/lib/groundwater/demos";
+import { preset, scheduleFrom } from "@/lib/groundwater/templates";
+import { releaseProfile } from "@/lib/groundwater/release";
+import { ReleaseEditor, ReleasePlayback } from "./release-editor";
 import {
   underResolved,
   headDrafts,
@@ -38,7 +42,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import {
-  example,
   scenarioSchema,
   type Scenario,
   type Simulation,
@@ -88,7 +91,7 @@ const sourceFields = [
   ["y", "距南侧距离（m）"],
   ["depth", "地下释放深度（m）"],
   ["amount", "投加量"],
-  ["duration", "持续释放时长（d）"],
+  ["duration", "释放时长（d）"],
 ] as const;
 function flatten(s: Scenario) {
   const v: FlatValues = {};
@@ -160,10 +163,24 @@ export default function GroundwaterWorkspace() {
       ? polygonArea(footprint)
       : NaN;
   const rate = area * Number(values["source.areaFlux"]);
-  const activeDays = Math.min(
-    Number(values.days),
-    Number(values["source.duration"]),
-  );
+  const [demo, setDemo] = useState(0);
+  const suggested = useRef(false);
+  const [draft, setDraft] = useState(() => preset());
+  const continuous = uniform || mode === "continuous";
+  const days = Number(values.days),
+    duration = Number(values["source.duration"]),
+    base = uniform ? rate : Number(values["source.amount"]);
+  const preview = useMemo(() => {
+    if (!continuous) return {};
+    try {
+      const schedule = scheduleFrom(draft);
+      if (!days || !duration || !base) return {};
+      return { profile: releaseProfile(schedule, days, duration, base) };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : "请检查释放函数" };
+    }
+  }, [draft, days, duration, base, continuous]);
+  const lastFrame = (result?.frames.length ?? 1) - 1;
   const formatDose = (value: number) =>
     value > 0 && Number.isFinite(value)
       ? Number(value.toPrecision(7)).toLocaleString("zh-CN", {
@@ -178,12 +195,15 @@ export default function GroundwaterWorkspace() {
   useEffect(() => () => worker.current?.terminate(), []);
   useEffect(() => {
     if (!playing || !result) return;
-    const timer = setInterval(() => setFrame((n) => Math.min(60, n + 1)), 250);
+    const timer = setInterval(
+      () => setFrame((n) => Math.min(lastFrame, n + 1)),
+      Math.max(80, 15000 / lastFrame),
+    );
     return () => clearInterval(timer);
-  }, [playing, result]);
+  }, [playing, result, lastFrame]);
   useEffect(() => {
-    if (frame === 60) setPlaying(false);
-  }, [frame]);
+    if (frame === lastFrame) setPlaying(false);
+  }, [frame, lastFrame]);
   const lastDomain = useRef<MapDomain>({
     longitude: 108.4,
     latitude: 30.8,
@@ -313,7 +333,12 @@ export default function GroundwaterWorkspace() {
     invalidate();
     setDataOrigin((v) => (v === "manual" ? v : "adjusted"));
   }
-  function fillExample() {
+  function fillExample(index = demo) {
+    const example = demoScenario(index);
+    setDemo(index);
+    const keep = point && !suggested.current;
+    suggested.current = !keep;
+    setError("");
     setValues((v) => ({
       ...flatten(example),
       "source.areaFlux": "10",
@@ -323,7 +348,7 @@ export default function GroundwaterWorkspace() {
           v[k] || String(example[k]),
         ]),
       ),
-      ...(point
+      ...(keep
         ? { "source.x": v["source.x"], "source.y": v["source.y"] }
         : {
             "source.x": String(
@@ -335,7 +360,9 @@ export default function GroundwaterWorkspace() {
           }),
     }));
     setHeadDomain(null);
-    setHeads(headDrafts(true));
+    setHeads(
+      demos[index].heads.map((h, i) => ({ at: i / 2, value: String(h) })),
+    );
     setShowHeads(true);
     setLayerCount(example.layers.length);
     setLayer(0);
@@ -351,6 +378,7 @@ export default function GroundwaterWorkspace() {
     if (locked) return;
     try {
       const source = selectSourceGeometry(points, domain);
+      suggested.current = false;
       setValues((v) => ({
         ...v,
         ...Object.fromEntries(
@@ -425,7 +453,10 @@ export default function GroundwaterWorkspace() {
     setDensity(1);
     setFlowAnimate(true);
     setEnhance(true);
+    suggested.current = false;
     if (!reuse) {
+      setDraft(preset());
+      setDemo(0);
       setHeadDomain(null);
       setHeads(headDrafts());
       setLayerCount(3);
@@ -477,6 +508,7 @@ export default function GroundwaterWorkspace() {
           ),
         );
     }
+    if (key === "source.x" || key === "source.y") suggested.current = false;
     setValues((v) => ({ ...v, [key]: value }));
     invalidate();
   }
@@ -545,6 +577,7 @@ export default function GroundwaterWorkspace() {
           ...(uniform ? { areaFlux: num("source.areaFlux") } : {}),
           duration: !uniform && mode === "pulse" ? 1 : num("source.duration"),
           footprint,
+          schedule: continuous ? scheduleFrom(draft) : undefined,
         },
       };
       const validation = scenarioSchema.safeParse(scenario);
@@ -699,12 +732,46 @@ export default function GroundwaterWorkspace() {
                 variant="outline"
                 size="sm"
                 disabled={locked || sourceTool !== null}
-                onClick={fillExample}
+                onClick={() => fillExample()}
               >
                 填入演示参数
               </Button>
             </div>
             <div className="rounded-xl border border-teal-100 bg-teal-50/60 p-3 text-sm leading-6 text-teal-900">
+              <div className="flex gap-2 mb-2">
+                <select
+                  aria-label="演示场景"
+                  disabled={locked || sourceTool !== null}
+                  className="min-w-0 flex-1 bg-white border rounded-lg px-2"
+                  value={dataOrigin === "manual" ? -1 : demo}
+                  onChange={(e) => fillExample(+e.target.value)}
+                >
+                  <option disabled value={-1}>
+                    选择演示场景
+                  </option>
+                  {demos.map((d, i) => (
+                    <option key={i} value={i}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={locked || sourceTool !== null}
+                  onClick={() =>
+                    fillExample(
+                      (demo +
+                        1 +
+                        Math.floor(Math.random() * (demos.length - 1))) %
+                        demos.length,
+                    )
+                  }
+                >
+                  随机换一组
+                </Button>
+              </div>
+              {dataOrigin !== "manual" && <p>{demos[demo].hint}</p>}
               <p className="font-medium">
                 {dataOrigin === "manual"
                   ? "手动填写"
@@ -713,7 +780,7 @@ export default function GroundwaterWorkspace() {
                     : "演示参数 · 已修改"}
               </p>
               <p className="text-xs text-slate-600">
-                土层与物性由你设定，地图仅用于定位。填入演示参数可快速体验，后续可接文件导入。
+                切换场景会重填水头、土层及源强，保留手选位置、面源范围和释放规律。参数仅供演示。
               </p>
             </div>
             <details open>
@@ -799,14 +866,14 @@ export default function GroundwaterWorkspace() {
                       key === "amount"
                         ? mode === "pulse"
                           ? "源总质量（g）"
-                          : "源总投加速率（g/d）"
+                          : "基础投加速率（g/d）"
                         : label,
                     ),
                   )}
                 {uniform && (
                   <>
                     {field("source.areaFlux", "释放强度（g/(m²·d)）")}
-                    {field("source.duration", "持续释放时长（d）")}
+                    {field("source.duration", "释放时长（d）")}
                   </>
                 )}
               </div>
@@ -816,18 +883,28 @@ export default function GroundwaterWorkspace() {
                   aria-live="polite"
                 >
                   <div className="flex justify-between">
-                    <span>每日释放总量</span>
+                    <span>基础总速率</span>
                     <strong>{formatDose(rate)} g/d</strong>
                   </div>
-                  <div className="flex justify-between">
-                    <span>模拟期累计释放</span>
-                    <strong>{formatDose(rate * activeDays)} g</strong>
-                  </div>
                   <p className="mt-2 text-xs">
-                    从最上层含水层顶部（模型深度 0
-                    m）直接投加，每平方米强度相同。累计量按模拟期内实际释放天数计算。
+                    从最上层含水层顶部均匀投加，每平方米强度相同。
                   </p>
                 </div>
+              )}
+              {continuous && (
+                <ReleaseEditor
+                  draft={draft}
+                  locked={locked}
+                  profile={preview.profile}
+                  days={days}
+                  error={preview.error}
+                  change={(next) => {
+                    setDraft(next);
+                    invalidate();
+                    setError("");
+                    setDataOrigin((v) => (v === "manual" ? v : "adjusted"));
+                  }}
+                />
               )}
               {geoPoint && (
                 <div className="grid grid-cols-2 gap-3 mt-3">
@@ -1108,7 +1185,9 @@ export default function GroundwaterWorkspace() {
               )}
               <Button
                 className="w-full bg-teal-700 hover:bg-teal-800"
-                disabled={locked || sourceTool !== null || !point}
+                disabled={
+                  locked || sourceTool !== null || !point || !!preview.error
+                }
                 onClick={run}
               >
                 {busy ? (
@@ -1472,7 +1551,7 @@ export default function GroundwaterWorkspace() {
                       size="sm"
                       disabled={ended}
                       onClick={() => {
-                        if (frame === 60) setFrame(0);
+                        if (frame === lastFrame) setFrame(0);
                         setPlaying(!playing);
                       }}
                     >
@@ -1502,7 +1581,7 @@ export default function GroundwaterWorkspace() {
                       aria-label="模拟时间"
                       type="range"
                       min="0"
-                      max="60"
+                      max={lastFrame}
                       value={frame}
                       onChange={(e) => {
                         setPlaying(false);
@@ -1511,6 +1590,23 @@ export default function GroundwaterWorkspace() {
                       className="w-full accent-teal-700"
                     />
                   </div>
+                  {preview.profile &&
+                    snapshot &&
+                    displayedResult.scenario.source.schedule && (
+                      <ReleasePlayback
+                        profile={preview.profile}
+                        days={days}
+                        day={snapshot.day}
+                        injected={snapshot.injected}
+                        startHour={
+                          displayedResult.scenario.source.schedule.startHour
+                        }
+                        onSeek={(p) => {
+                          setPlaying(false);
+                          setFrame(Math.round(p * lastFrame));
+                        }}
+                      />
+                    )}
                 </>
               ) : null}
               {displayedResult && observation && (
